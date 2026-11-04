@@ -24,13 +24,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Download Linux version of Eclipse Memory Analyzer
 RUN wget -q -O /tmp/mat.zip \
     https://download.eclipse.org/mat/1.17.0/rcp/MemoryAnalyzer-1.17.0.20260601-linux.gtk.x86_64.zip \
-        && mkdir -p /opt/mat \
+    && mkdir -p /opt/mat \
     && unzip -q /tmp/mat.zip -d /opt/mat \
     && rm /tmp/mat.zip \
     && MAT_SCRIPT="$(find /opt/mat -type f -name 'ParseHeapDump.sh' -print -quit)" \
     && test -n "$MAT_SCRIPT" \
     && chmod +x "$MAT_SCRIPT" \
-    && ln -s "$MAT_SCRIPT" /usr/local/bin/ParseHeapDump.sh
+    && MAT_DIR="$(dirname "$MAT_SCRIPT")" \
+    && printf '#!/bin/sh\ncd "%s"\nexec "%s" "$@"\n' "$MAT_DIR" "$MAT_SCRIPT" \
+       > /usr/local/bin/ParseHeapDump.sh \
+    && chmod +x /usr/local/bin/ParseHeapDump.sh
 
 # Configure application
 COPY --from=build /app/target/*.jar app.jar
