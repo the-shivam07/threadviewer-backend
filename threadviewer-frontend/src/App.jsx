@@ -3,7 +3,7 @@ import { downloadHeapPdf } from "./heapPdf";
 import { downloadMemoryPdf } from "./memoryPdf";
 import "./App.css";
 
-const API_BASE_URL = "http://localhost:8081/api/v1";
+const API_BASE_URL = "https://threadviewer-backend.onrender.com/api/v1";
 
 const STATE_COLORS = {
   RUNNABLE: "#4c91c0",
