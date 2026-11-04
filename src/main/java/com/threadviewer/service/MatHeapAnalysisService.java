@@ -403,8 +403,31 @@ public class MatHeapAnalysisService {
             }
 
             if (process.exitValue() != 0) {
+
+                log.error("MAT process failed for Job {} with exit code {}",
+                        job.id, process.exitValue());
+
+
+                if (Files.exists(matLog)) {
+                    try {
+                        List<String> lines = Files.readAllLines(matLog);
+
+                        int start = Math.max(0, lines.size() - 80);
+
+                        log.error("===== MAT ANALYSIS LOG (LAST 80 LINES) =====");
+
+                        lines.subList(start, lines.size())
+                                .forEach(log::error);
+
+                        log.error("===== END MAT ANALYSIS LOG =====");
+
+                    } catch (IOException e) {
+                        log.error("Could not read MAT log file", e);
+                    }
+                }
+
                 throw new IllegalStateException(
-                        "MAT analysis failed. Check mat-analysis.log."
+                        "MAT analysis failed. Check Render application logs."
                 );
             }
 
