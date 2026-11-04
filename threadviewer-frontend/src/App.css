@@ -1,4 +1,3 @@
-
 :root {
   font-family: Arial, Helvetica, sans-serif;
   color: #303b49;
@@ -2619,3 +2618,319 @@ body::before {
   .deadlock-stack-panel h4 { padding: 2mm 2.5mm !important; font-size: 9pt !important; }
   .deadlock-stack-panel pre { padding: 2mm 2.5mm !important; font-size: 7.3pt !important; line-height: 1.4 !important; white-space: pre-wrap !important; overflow-wrap: anywhere !important; }
 }
+
+/* Heap Dump Overview Dashboard */
+.heap-overview {
+  margin: 24px 0;
+  padding: 22px;
+  background: #f4f8fc;
+  border: 1px solid #dce6f0;
+  border-radius: 12px;
+}
+
+.heap-overview h2 {
+  margin: 0 0 18px;
+  color: #102747;
+  font-size: 22px;
+}
+
+.heap-overview-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.heap-overview-card {
+  padding: 20px;
+  background: #ffffff;
+  border: 1px solid #dce6f0;
+  border-left: 4px solid #328565;
+  border-radius: 9px;
+}
+
+.heap-overview-card span {
+  display: block;
+  margin-bottom: 10px;
+  color: #526b88;
+  font-size: 14px;
+}
+
+.heap-overview-card strong {
+  color: #102747;
+  font-size: 23px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .heap-overview-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .heap-overview-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Heap Memory Retention Analysis */
+.heap-retention-section {
+  margin: 14px 0;
+  padding: 16px;
+  background: #ffffff;
+  border: 1px solid #e1e5e9;
+  border-radius: 8px;
+}
+
+.heap-retention-section h2 {
+  margin: 0 0 5px;
+  color: #346b99;
+  font-size: 21px;
+}
+
+.heap-retention-section > p {
+  margin: 0 0 12px;
+  color: #788391;
+  font-size: 13px;
+}
+
+.heap-retention-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.heap-retention-card {
+  padding: 13px 15px;
+  background: #f4f8fc;
+  border: 1px solid #e1e5e9;
+  border-left: 4px solid #55a69b;
+  border-radius: 6px;
+}
+
+.heap-retention-card span {
+  display: block;
+  margin-bottom: 5px;
+  color: #788391;
+  font-size: 12px;
+}
+
+.heap-retention-card strong {
+  color: #303b49;
+  font-size: 21px;
+  overflow-wrap: anywhere;
+}
+
+.heap-retention-table {
+  overflow-x: auto;
+}
+
+.heap-retention-table h3 {
+  margin: 0 0 8px;
+  color: #346b99;
+  font-size: 16px;
+}
+
+.heap-retention-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.heap-retention-table th,
+.heap-retention-table td {
+  padding: 9px 11px;
+  border: 1px solid #e1e5e9;
+  text-align: left;
+}
+
+.heap-retention-table th {
+  background: #edf4fa;
+  color: #346b99;
+  font-weight: 700;
+}
+
+.heap-retention-table td {
+  color: #303b49;
+}
+
+@media (max-width: 700px) {
+  .heap-retention-cards {
+    grid-template-columns: 1fr;
+  }
+}
+/* Heap Components Analysis */
+.heap-components-section {
+  margin: 14px 0;
+  padding: 16px;
+  background: #ffffff;
+  border: 1px solid #e1e5e9;
+  border-radius: 8px;
+}
+
+.heap-components-section h2 {
+  margin: 0 0 5px;
+  color: #346b99;
+  font-size: 21px;
+}
+
+.heap-components-section > p {
+  margin: 0 0 12px;
+  color: #788391;
+  font-size: 13px;
+}
+
+.heap-components-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.heap-components-summary article {
+  min-width: 0;
+  padding: 13px 15px;
+  background: #f4f8fc;
+  border: 1px solid #e1e5e9;
+  border-left: 4px solid #55a69b;
+  border-radius: 6px;
+}
+
+.heap-components-summary span {
+  display: block;
+  margin-bottom: 5px;
+  color: #788391;
+  font-size: 12px;
+}
+
+.heap-components-summary strong {
+  color: #303b49;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.heap-components-table {
+  overflow-x: auto;
+}
+
+.heap-components-table h3 {
+  margin: 0 0 8px;
+  color: #346b99;
+  font-size: 16px;
+}
+
+.heap-components-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.heap-components-table th,
+.heap-components-table td {
+  padding: 9px 11px;
+  border: 1px solid #e1e5e9;
+  text-align: left;
+}
+
+.heap-components-table th {
+  background: #edf4fa;
+  color: #346b99;
+  font-weight: 700;
+}
+
+.heap-components-table td {
+  color: #303b49;
+}
+
+@media (max-width: 600px) {
+  .heap-components-summary {
+    grid-template-columns: 1fr;
+  }
+}
+/* Heap Leak Suspects Analysis */
+.heap-suspects-section {
+  margin: 14px 0;
+  padding: 16px;
+  background: #ffffff;
+  border: 1px solid #e1e5e9;
+  border-radius: 8px;
+}
+
+.heap-suspects-section h2 {
+  margin: 0 0 5px;
+  color: #346b99;
+  font-size: 21px;
+}
+
+.heap-suspects-section > p {
+  margin: 0 0 14px;
+  color: #788391;
+  font-size: 13px;
+}
+
+.heap-suspects-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.heap-suspects-cards article {
+  min-width: 0;
+  padding: 14px;
+  background: #f4f8fc;
+  border: 1px solid #e1e5e9;
+  border-left: 4px solid #55a69b;
+  border-radius: 6px;
+}
+
+.heap-suspects-cards span {
+  display: block;
+  margin-bottom: 7px;
+  color: #788391;
+  font-size: 12px;
+}
+
+.heap-suspects-cards strong {
+  color: #303b49;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.heap-suspects-stack {
+  margin-top: 14px;
+  padding: 14px;
+  background: #f4f8fc;
+  border: 1px solid #e1e5e9;
+  border-radius: 6px;
+}
+
+.heap-suspects-stack h3 {
+  margin: 0 0 8px;
+  color: #346b99;
+  font-size: 16px;
+}
+
+.heap-suspects-stack p {
+  margin: 0;
+  color: #303b49;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .heap-suspects-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* Memory report PDF: print only the Memory Analysis dashboard. */
+.memory-report-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+

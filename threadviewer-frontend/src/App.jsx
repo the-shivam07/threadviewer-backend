@@ -1,5 +1,6 @@
-
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useState } from "react";
+import { downloadHeapPdf } from "./heapPdf";
+import { downloadMemoryPdf } from "./memoryPdf";
 import "./App.css";
 
 const API_BASE_URL = "http://localhost:8081/api/v1";
@@ -179,6 +180,21 @@ function RelationshipGraph({ relationships, emptyMessage, onSelectThread }) {
 
 function App() {
   const [file, setFile] = useState(null);
+
+  const [memoryFile, setMemoryFile] = useState(null);
+  const [memoryResult, setMemoryResult] = useState(null);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryError, setMemoryError] = useState("");
+
+  const [heapFile, setHeapFile] = useState(null);
+  const [heapLoading, setHeapLoading] = useState(false);
+  const [heapError, setHeapError] = useState("");
+  const [heapResult, setHeapResult] = useState(null);
+  const [heapOverviewMetrics, setHeapOverviewMetrics] = useState(null);
+  const [heapRetentionData, setHeapRetentionData] = useState(null);
+  const [heapComponentsData, setHeapComponentsData] = useState(null);
+  const [heapSuspectsData, setHeapSuspectsData] = useState(null);
+
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -275,8 +291,357 @@ const [showAllThreadGroups, setShowAllThreadGroups] = useState(false);
     }
   }
 
+function handleMemoryFileChange(event) {
+  setMemoryFile(event.target.files?.[0] || null);
+  setMemoryError("");
+  setMemoryResult(null);
+}
+
+async function handleMemoryAnalyze() {
+  if (!memoryFile) {
+    setMemoryError("Please select a memory dump file first.");
+    return;
+  }
+
+  setMemoryLoading(true);
+  setMemoryError("");
+  setMemoryResult(null);
+
+  try {
+    const formData = new FormData();
+    formData.append("file", memoryFile);
+
+    const response = await fetch(`${API_BASE_URL}/memory/upload`, {
+      method: "POST",
+      body: formData,
+    });
+
+    const data = await readResponse(response);
+    setMemoryResult(data);
+  } catch (err) {
+    setMemoryError(err.message || "Memory analysis failed.");
+  } finally {
+    setMemoryLoading(false);
+  }
+}
+
+function handleHeapFileChange(event) {
+    setHeapFile(event.target.files?.[0] || null);
+    setHeapError("");
+    setHeapResult(null);
+}
+
+const fetchHeapOverviewMetrics = async (jobId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/heap/jobs/${jobId}/reports/overview`
+  );
+
+  if (!response.ok) {
+    throw new Error("Unable to fetch Heap Overview report.");
+  }
+
+  const html = await response.text();
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
+
+  const metrics = {};
+
+  doc.querySelectorAll("table.result tr").forEach((row) => {
+    const cells = row.querySelectorAll("td");
+
+    if (cells.length >= 2) {
+      const label = cells[0].innerText.trim();
+      const value = cells[1].innerText.trim();
+
+      metrics[label] = value;
+    }
+  });
+
+  return {
+    usedHeap: metrics["Used heap dump"] ?? "N/A",
+    totalObjects: metrics["Number of objects"] ?? "N/A",
+    totalClasses: metrics["Number of classes"] ?? "N/A",
+    classLoaders: metrics["Number of class loaders"] ?? "N/A",
+    gcRoots: metrics["Number of GC roots"] ?? "N/A",
+    format: metrics["Format"] ?? "N/A"
+  };
+};
 
 
+const fetchHeapRetentionData = async (jobId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/heap/jobs/${jobId}/reports/components`
+  );
+
+  if (!response.ok) {
+    throw new Error("Unable to fetch Memory Retention report.");
+  }
+
+  const html = await response.text();
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
+
+  const tables = Array.from(doc.querySelectorAll("table.result"));
+
+  const retentionTable = tables.find((table) => {
+    const headers = Array.from(table.querySelectorAll("th"))
+      .map((th) => th.innerText.trim().toLowerCase());
+
+    return headers.includes("retained heap, %");
+  });
+
+  if (!retentionTable) {
+    throw new Error("Memory Retention data was not found in MAT report.");
+  }
+
+  const headers = Array.from(retentionTable.querySelectorAll("th"))
+    .map((th) => th.innerText.trim());
+
+  const rows = Array.from(retentionTable.querySelectorAll("tbody tr"))
+    .map((row) => {
+      const values = Array.from(row.querySelectorAll("td"))
+        .map((td) => td.innerText.trim());
+
+      return Object.fromEntries(
+        headers.map((header, index) => [header, values[index] ?? "N/A"])
+      );
+    });
+
+  return rows;
+};
+
+function formatHeapBytes(value) {
+  const bytes = Number(String(value).replace(/,/g, ""));
+
+  if (!Number.isFinite(bytes)) {
+    return "N/A";
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+const fetchHeapComponentsData = async (jobId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/heap/jobs/${jobId}/reports/histogram`
+  );
+
+  if (!response.ok) {
+    throw new Error("Unable to fetch Components Analysis report.");
+  }
+
+  const html = await response.text();
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
+
+  const tables = Array.from(doc.querySelectorAll("table.result"));
+
+  const componentsTable = tables.find((table) => {
+    const headers = Array.from(table.querySelectorAll("th"))
+      .map((th) => th.innerText.trim().toLowerCase());
+
+    return (
+      headers.includes("class name") &&
+      headers.includes("objects") &&
+      headers.includes("shallow heap") &&
+      headers.includes("retained heap")
+    );
+  });
+
+  if (!componentsTable) {
+    throw new Error("Components data was not found in MAT report.");
+  }
+
+  const headers = Array.from(componentsTable.querySelectorAll("th"))
+    .map((th) => th.innerText.trim());
+
+  const rows = Array.from(componentsTable.querySelectorAll("tbody tr"))
+    .map((row) => {
+      const values = Array.from(row.querySelectorAll("td"))
+        .map((td) => td.innerText.trim());
+
+      return Object.fromEntries(
+        headers.map((header, index) => [
+          header,
+          values[index] ?? "N/A"
+        ])
+      );
+    })
+    .filter((item) => item["Class Name"]);
+
+  return rows;
+};
+const fetchHeapSuspectsData = async (jobId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/heap/jobs/${jobId}/reports/suspects`
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+
+    console.error(
+      "Leak Suspects API Error:",
+      response.status,
+      errorText
+    );
+
+    throw new Error("Unable to fetch Leak Suspects report.");
+  }
+
+  const html = await response.text();
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
+
+  const suspectSection = doc.querySelector("div.important");
+  console.log("Leak Suspects HTML:", doc.body.innerText.slice(0, 2000));
+
+  if (!suspectSection) {
+    throw new Error("Leak Suspects data was not found in MAT report.");
+  }
+
+  const text = suspectSection.innerText.replace(/\s+/g, " ").trim();
+
+  const threadMatch = text.match(
+    /The thread\s+(.+?)\s+keeps local variables/
+  );
+
+  const heapMatch = text.match(
+    /total size\s+([\d,]+)\s+\(([\d.]+%)\)\s+bytes/
+  );
+
+  const accumulatedMatch = text.match(
+    /accumulated in one instance of\s+(.+?),\s+loaded by/
+  );
+
+  const stackMatch = text.match(
+    /Significant stack frames and local variables\s+(.+?)\s+\(/
+  );
+
+  return {
+    suspectThread: threadMatch?.[1] ?? "N/A",
+    retainedHeap: heapMatch?.[1] ?? "N/A",
+    heapPercentage: heapMatch?.[2] ?? "N/A",
+    accumulatedObject: accumulatedMatch?.[1] ?? "N/A",
+    stackFrame: stackMatch?.[1] ?? "N/A"
+  };
+};
+
+async function handleHeapAnalyze() {
+    if (!heapFile) {
+        setHeapError("Please select a heap dump file first.");
+        return;
+    }
+
+    setHeapLoading(true);
+    setHeapError("");
+    setHeapResult(null);
+
+    try {
+        const formData = new FormData();
+        formData.append("file", heapFile);
+
+        // Step 1: Upload heap dump
+        const response = await fetch(`${API_BASE_URL}/heap/upload`, {
+            method: "POST",
+            body: formData,
+        });
+
+        let data = await readResponse(response);
+
+        if (!data?.jobId) {
+            throw new Error("Job ID was not received from the server.");
+        }
+
+        setHeapResult(data);
+
+        // Step 2: Check analysis status
+        while (true) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+
+            const statusResponse = await fetch(
+                `${API_BASE_URL}/heap/jobs/${data.jobId}`
+            );
+
+            data = await readResponse(statusResponse);
+            setHeapResult(data);
+
+            if (data.status === "COMPLETED") {
+                const retentionData = await fetchHeapRetentionData(data.jobId);
+                const componentsData = await fetchHeapComponentsData(data.jobId);
+                let suspectsData = null;
+
+                try {
+                  suspectsData = await fetchHeapSuspectsData(data.jobId);
+                  console.log("Heap Leak Suspects Data:", suspectsData);
+                } catch (suspectError) {
+                  console.warn("Leak Suspects report unavailable:", suspectError.message);
+                }
+
+                setHeapSuspectsData(suspectsData);
+                setHeapComponentsData(componentsData);
+                setHeapRetentionData(retentionData);
+                const overviewMetrics = await fetchHeapOverviewMetrics(data.jobId);
+
+                setHeapOverviewMetrics(overviewMetrics);
+                console.log("Heap Overview Metrics:", overviewMetrics);
+
+                break;
+            }
+
+            if (data.status === "FAILED") {
+                throw new Error(data.message || "Heap analysis failed.");
+            }
+
+            if (!["QUEUED", "RUNNING"].includes(data.status)) {
+                throw new Error(`Unexpected analysis status: ${data.status}`);
+            }
+        }
+
+    } catch (err) {
+        setHeapError(err.message || "Heap dump analysis failed.");
+    } finally {
+        setHeapLoading(false);
+    }
+}
+
+function handleMemoryGeneratePdf() {
+  if (!memoryResult) {
+    setMemoryError("Analyze a memory metrics file before generating the PDF.");
+    return;
+  }
+
+  try {
+    downloadMemoryPdf({
+      fileName: memoryFile?.name || "memory-analysis",
+      metrics: memoryResult,
+    });
+  } catch (err) {
+    setMemoryError(err?.message || "Unable to generate the Memory Analysis PDF.");
+  }
+}
+
+function handleHeapGeneratePdf() {
+  if (!heapResult || heapResult.status !== "COMPLETED") {
+    setHeapError("Complete a heap dump analysis before downloading the PDF.");
+    return;
+  }
+
+  try {
+    downloadHeapPdf({
+      fileName: heapResult.fileName || heapFile?.name || "heap-dump",
+      jobId: heapResult.jobId,
+      createdAt: heapResult.createdAt || heapResult.completedAt || null,
+      overview: heapOverviewMetrics,
+      retention: heapRetentionData,
+      components: heapComponentsData,
+      suspects: heapSuspectsData,
+    });
+  } catch (err) {
+    setHeapError(err?.message || "Unable to generate the Heap Analysis PDF.");
+  }
+}
 
 function handleGeneratePdf() {
   if (!result) {
@@ -551,6 +916,9 @@ const methodFrequency =
 
           <nav className="top-navigation" aria-label="Main navigation">
             <a href="#dashboard">Dashboard</a>
+            <a href="#upload">Thread Dump</a>
+            <a href="#memory-upload">Memory Dump</a>
+            <a href="#heap-upload">Heap Dump</a>
             <a href="#summary">Thread Summary</a>
             <a href="#state-distribution">Thread States</a>
             <a href="#cpu-analysis">CPU Threads</a>
@@ -559,7 +927,7 @@ const methodFrequency =
             <a href="#most-used-methods">Most Used Methods</a>
 
             <a href="#deadlocks">Deadlocks</a>
-            <a href="#history">History</a>
+            {!memoryFile && !heapFile && <a href="#history">History</a>}
           </nav>
         </div>
       </header>
@@ -612,6 +980,360 @@ const methodFrequency =
             The file is sent to your Spring Boot backend for analysis.
           </p>
         </section>
+        <section className="upload-panel" id="heap-upload">
+          <div className="section-heading">
+            <h2>Heap Dump Analyzer</h2>
+            <p>Select a Java heap dump file to analyze memory objects.</p>
+          </div>
+
+          <div className="upload-controls">
+            <input
+              type="file"
+              accept=".hprof"
+              onChange={handleHeapFileChange}
+              disabled={heapLoading}
+            />
+
+            <button
+              type="button"
+              className="primary-button"
+              onClick={handleHeapAnalyze}
+              disabled={heapLoading || !heapFile}
+            >
+              {heapLoading ? "Uploading..." : "Upload and Analyze"}
+            </button>
+          </div>
+
+          {heapFile && (
+            <p className="selected-file">
+              <strong>Selected file:</strong> {heapFile.name}
+            </p>
+          )}
+
+          {heapError && <p className="error">{heapError}</p>}
+
+          <p className="note">
+            Supported format: .hprof
+          </p>
+        </section>
+
+        <section className="upload-panel" id="memory-upload">
+          <div className="section-heading">
+            <h2>Memory Dump Analyzer</h2>
+            <p>Select a memory metrics file to analyze heap usage.</p>
+          </div>
+
+          <div className="upload-controls">
+             <input
+               type="file"
+               accept=".txt,.log"
+               onChange={handleMemoryFileChange}
+               disabled={memoryLoading}
+             />
+
+             <button
+               type="button"
+               className="primary-button"
+               onClick={handleMemoryAnalyze}
+               disabled={memoryLoading || !memoryFile}
+             >
+               {memoryLoading ? "Analyzing..." : "Upload and Analyze"}
+             </button>
+           </div>
+
+          {memoryFile && (
+            <p className="selected-file">
+              <strong>Selected file:</strong> {memoryFile.name}
+            </p>
+          )}
+
+          {memoryError && <p className="error">{memoryError}</p>}
+
+          <p className="note">
+            Supported formats: .txt and .log (supported memory metrics format).
+          </p>
+        </section>
+
+        {memoryResult && (
+          <section className="analysis-report" id="memory-report">
+
+            <div className="report-heading">
+              <div>
+                <h2>Memory Analysis Report</h2>
+                <p>Heap usage metrics returned by the backend.</p>
+                <p className="report-file-name">
+                  <strong>Memory file:</strong> {memoryFile?.name || "Not available"}
+                </p>
+              </div>
+              <div className="memory-report-actions">
+                <span className="report-status">Analysis complete</span>
+                <button type="button" className="primary-button" onClick={handleMemoryGeneratePdf}>
+                  Download Memory Analysis PDF
+                </button>
+              </div>
+            </div>
+
+            <div className="summary-cards">
+              <article className="summary-card">
+                <span className="summary-label">Heap Used</span>
+                <strong>{memoryResult.heapUsedMB ?? "N/A"} MB</strong>
+              </article>
+              <article className="summary-card">
+                <span className="summary-label">Heap Committed</span>
+                <strong>{memoryResult.heapCommittedMB ?? "N/A"} MB</strong>
+              </article>
+              <article className="summary-card">
+                <span className="summary-label">Heap Maximum</span>
+                <strong>{memoryResult.heapMaxMB ?? "N/A"} MB</strong>
+              </article>
+              <article className="summary-card">
+                <span className="summary-label">Free Heap</span>
+                <strong>{memoryResult.freeHeapMB ?? "N/A"} MB</strong>
+              </article>
+              <article className="summary-card">
+                <span className="summary-label">Heap Utilization</span>
+                <strong>
+                  {memoryResult.heapUtilizationPercentage == null
+                    ? "N/A"
+                    : `${Number(memoryResult.heapUtilizationPercentage).toFixed(2)}%`}
+                </strong>
+              </article>
+              <article className="summary-card">
+                <span className="summary-label">Memory Status</span>
+                <strong>{memoryResult.memoryStatus ?? "N/A"}</strong>
+              </article>
+            </div>
+          </section>
+        )}
+
+        {heapResult && (
+
+    <section className="analysis-report" id="heap-report">
+
+
+{heapResult.status === "COMPLETED" && heapOverviewMetrics && (
+    <div className="heap-overview">
+        <h2>Heap Overview</h2>
+
+        <div className="heap-overview-cards">
+            <article className="heap-overview-card">
+                <span>Used Heap</span>
+                <strong>{heapOverviewMetrics.usedHeap}</strong>
+            </article>
+
+            <article className="heap-overview-card">
+                <span>Total Objects</span>
+                <strong>{heapOverviewMetrics.totalObjects}</strong>
+            </article>
+
+            <article className="heap-overview-card">
+                <span>Total Classes</span>
+                <strong>{heapOverviewMetrics.totalClasses}</strong>
+            </article>
+
+            <article className="heap-overview-card">
+                <span>Class Loaders</span>
+                <strong>{heapOverviewMetrics.classLoaders}</strong>
+            </article>
+
+            <article className="heap-overview-card">
+                <span>GC Roots</span>
+                <strong>{heapOverviewMetrics.gcRoots}</strong>
+            </article>
+
+            <article className="heap-overview-card">
+                <span>File Format</span>
+                <strong>{heapOverviewMetrics.format}</strong>
+            </article>
+        </div>
+    </div>
+)}
+
+{heapResult.status === "COMPLETED" &&
+  Array.isArray(heapRetentionData) &&
+  heapRetentionData.length > 0 && (
+    <section className="heap-retention-section">
+      <h2>Memory Retention Analysis</h2>
+      <p>Objects retaining the highest amount of heap memory.</p>
+
+      <div className="heap-retention-cards">
+        <article className="heap-retention-card">
+          <span>Number of Objects</span>
+          <strong>
+            {heapRetentionData[0]["Number of Objects"] ?? "N/A"}
+          </strong>
+        </article>
+
+        <article className="heap-retention-card">
+          <span>Retained Heap</span>
+          <strong>
+{formatHeapBytes(heapRetentionData[0]["Retained Heap Size"])}          </strong>
+        </article>
+
+        <article className="heap-retention-card">
+          <span>Heap Percentage</span>
+          <strong>
+            {heapRetentionData[0]["Retained Heap, %"] ?? "N/A"}
+          </strong>
+        </article>
+      </div>
+
+      <div className="heap-retention-table">
+        <h3>Top Retained Objects</h3>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Object / Class</th>
+              <th>Objects</th>
+              <th>Used Heap</th>
+              <th>Retained Heap</th>
+              <th>Heap %</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {heapRetentionData.map((item, index) => (
+              <tr key={index}>
+                <td>{(item["Label"] ?? "N/A").replace(/All\s+\d+\s+objects?$/i, "").trim()}</td>
+                <td>{item["Number of Objects"] ?? "N/A"}</td>
+                <td>{item["Used Heap Size"] ?? "N/A"}</td>
+                <td>{formatHeapBytes(item["Retained Heap Size"])}</td>
+                <td>{item["Retained Heap, %"] ?? "N/A"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
+     {heapResult.status === "COMPLETED" &&
+       Array.isArray(heapComponentsData) &&
+       heapComponentsData.length > 0 && (
+         <section className="heap-components-section">
+           <h2>Components Analysis</h2>
+           <p>Class-wise memory usage in the heap dump.</p>
+
+           <div className="heap-components-summary">
+             <article>
+               <span>Total Components</span>
+               <strong>{heapComponentsData.length}</strong>
+             </article>
+
+             <article>
+               <span>Top Memory Consumer</span>
+               <strong>
+                 {heapComponentsData[0]["Class Name"] ?? "N/A"}
+               </strong>
+             </article>
+           </div>
+
+           <div className="heap-components-table">
+             <h3>Class-wise Memory Distribution</h3>
+
+             <table>
+               <thead>
+                 <tr>
+                   <th>Class Name</th>
+                   <th>Objects</th>
+                   <th>Shallow Heap</th>
+                   <th>Retained Heap</th>
+                 </tr>
+               </thead>
+
+               <tbody>
+                 {heapComponentsData.map((item, index) => (
+                   <tr key={index}>
+                     <td>{(item["Class Name"] ?? "N/A")
+                         .replace(/All\s+objects?$/i, "")
+                         .trim()}</td>
+                     <td>{item["Objects"] ?? "N/A"}</td>
+                     <td>{formatHeapBytes(item["Shallow Heap"])}</td>
+                     <td>
+                       {Number.isFinite(
+                         Number(String(item["Retained Heap"] ?? "").replace(/,/g, ""))
+                       )
+                         ? formatHeapBytes(item["Retained Heap"])
+                         : "Not available"}
+                     </td>
+                      </tr>
+                 ))}
+               </tbody>
+             </table>
+           </div>
+         </section>
+       )}
+{heapResult.status === "COMPLETED" &&
+  heapSuspectsData && (
+    <section className="heap-suspects-section">
+      <h2>Leak Suspects Analysis</h2>
+      <p>Potential memory leak suspects identified by Eclipse MAT.</p>
+
+      <div className="heap-suspects-cards">
+        <article>
+          <span>Suspected Thread</span>
+          <strong>{heapSuspectsData.suspectThread}</strong>
+        </article>
+
+        <article>
+          <span>Retained Heap</span>
+          <strong>{heapSuspectsData.retainedHeap} bytes</strong>
+        </article>
+
+        <article>
+          <span>Heap Percentage</span>
+          <strong>{heapSuspectsData.heapPercentage}</strong>
+        </article>
+
+        <article>
+          <span>Accumulated Object</span>
+          <strong>{heapSuspectsData.accumulatedObject}</strong>
+        </article>
+      </div>
+
+      <div className="heap-suspects-stack">
+        <h3>Significant Stack Frame</h3>
+        <p>{heapSuspectsData.stackFrame}</p>
+      </div>
+    </section>
+  )}
+        <div className="report-heading">
+            <div>
+                <h2>Heap Dump Analysis Report</h2>
+                <p>Your ThreadViewer heap analysis results.</p>
+
+                <p className="report-file-name">
+                    <strong>Heap file:</strong>{" "}
+                    {heapResult.fileName || heapFile?.name || "Not available"}
+                </p>
+
+                <p>
+                    <strong>Job ID:</strong> {heapResult.jobId}
+                </p>
+
+                <p>
+                    <strong>Status:</strong> {heapResult.status}
+                </p>
+
+                {heapResult.message && <p>{heapResult.message}</p>}
+            </div>
+
+            {heapResult.status === "COMPLETED" && (
+                <div className="report-actions">
+                    <span className="report-status">Analysis complete</span>
+                    <button
+                        type="button"
+                        className="primary-button"
+                        onClick={handleHeapGeneratePdf}
+                    >
+                        Download Heap Analysis PDF
+                    </button>
+                </div>
+            )}
+        </div>
+
+    </section>
+)}
 
         {result && (
           <section className="analysis-report">
@@ -1544,6 +2266,7 @@ const methodFrequency =
 
 
 
+        {!memoryFile && !heapFile && (
         <section className="report-section" id="history">
           <div className="section-heading">
             <h2>Analysis History</h2>
@@ -1608,6 +2331,7 @@ const methodFrequency =
             </article>
           ))}
         </section>
+        )}
 
         <footer className="page-footer">
           ThreadViewer · Java Thread Dump Analysis Tool
@@ -1618,4 +2342,3 @@ const methodFrequency =
 }
 
 export default App;
-

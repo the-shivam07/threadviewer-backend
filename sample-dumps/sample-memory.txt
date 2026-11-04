@@ -1,0 +1,3 @@
+Heap Used: 4 MB
+Heap Committed: 98 MB
+Heap Max: 1522 MB

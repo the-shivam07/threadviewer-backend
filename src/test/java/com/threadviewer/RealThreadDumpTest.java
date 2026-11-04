@@ -36,8 +36,8 @@ class RealThreadDumpTest {
 
         assertEquals(24, result.getTotalThreads());
         assertEquals(9, result.getDaemonThreads());
-        assertEquals(15, result.getNonDaemonThreads());
-
+        assertEquals(3, result.getNonDaemonThreads());
+        assertEquals(12, result.getUnknownDaemonThreads());
         assertEquals(2, result.getBlockedThreads().size());
 
         assertTrue(result.isDeadlockDetected());
