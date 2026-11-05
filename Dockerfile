@@ -19,8 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     wget \
     libgtk-3-0 \
+    xvfb \
     && rm -rf /var/lib/apt/lists/*
-
 # Download Linux version of Eclipse Memory Analyzer
 RUN wget -q -O /tmp/mat.zip \
     https://download.eclipse.org/mat/1.17.0/rcp/MemoryAnalyzer-1.17.0.20260601-linux.gtk.x86_64.zip \
@@ -31,7 +31,7 @@ RUN wget -q -O /tmp/mat.zip \
     && test -n "$MAT_SCRIPT" \
     && chmod +x "$MAT_SCRIPT" \
     && MAT_DIR="$(dirname "$MAT_SCRIPT")" \
-    && printf '#!/bin/sh\ncd "%s"\nexec "%s" "$@"\n' "$MAT_DIR" "$MAT_SCRIPT" \
+    && printf '#!/bin/sh\ncd "%s"\nexec xvfb-run -a "%s" "$@"\n' "$MAT_DIR" "$MAT_SCRIPT" \
        > /usr/local/bin/ParseHeapDump.sh \
     && chmod +x /usr/local/bin/ParseHeapDump.sh
 
