@@ -19,6 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     wget \
     libgtk-3-0 \
+    libgtk-3-bin \
+    adwaita-icon-theme \
+    hicolor-icon-theme \
     xvfb \
     && rm -rf /var/lib/apt/lists/*
 # Download Linux version of Eclipse Memory Analyzer
