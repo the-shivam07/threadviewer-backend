@@ -67,6 +67,8 @@ public class MatHeapAnalysisService {
         this.matExecutable = executable;
         this.javaOptions = javaOptions;
         this.maxUploadBytes = maxUploadBytes;
+        // Optional Render diagnostics
+        CompletableFuture.runAsync(this::logMatDiagnostics);
     }
 
     // Upload heap dump and create analysis job
@@ -867,6 +869,148 @@ public class MatHeapAnalysisService {
 
         return response;
     }
+
+
+    // ===== Optional diagnostics for Render =====
+    // Enabled only when THREADVIEWER_MAT_DIAG is set.
+    private void logMatDiagnostics() {
+
+        String mode = System.getenv("THREADVIEWER_MAT_DIAG");
+
+        if (mode == null || mode.isBlank() || isWindows()) {
+            return;
+        }
+
+        try {
+            log.info("MAT-DIAG begin mode={} executable={} jvmOptions={} workRoot={}",
+                    mode, matExecutable, javaOptions, workRoot);
+
+            Files.createDirectories(workRoot);
+
+            Path exec = Paths.get(matExecutable).toAbsolutePath().normalize();
+
+            log.info("MAT-DIAG launcher exists={} regularFile={} executable={}",
+                    Files.exists(exec), Files.isRegularFile(exec), Files.isExecutable(exec));
+
+            String matDir = null;
+
+            if (Files.isRegularFile(exec) && Files.size(exec) < 4096) {
+                String script = Files.readString(exec);
+                log.info("MAT-DIAG launcher script:\n{}", script);
+
+                for (String line : script.split("\\R")) {
+                    if (line.startsWith("cd \"") && line.lastIndexOf('"') > 3) {
+                        matDir = line.substring(4, line.lastIndexOf('"'));
+                    }
+                }
+            }
+
+            log.info("MAT-DIAG spring heap max={} MB, cpus={}, work dir free={} MB",
+                    Runtime.getRuntime().maxMemory() / 1048576,
+                    Runtime.getRuntime().availableProcessors(),
+                    Files.getFileStore(workRoot).getUsableSpace() / 1048576);
+
+            for (String file : List.of(
+                    "/sys/fs/cgroup/memory.max",
+                    "/sys/fs/cgroup/memory.current",
+                    "/sys/fs/cgroup/memory/memory.limit_in_bytes")) {
+
+                Path cgroup = Paths.get(file);
+
+                if (Files.isReadable(cgroup)) {
+                    log.info("MAT-DIAG {} = {}", file, Files.readString(cgroup).trim());
+                }
+            }
+
+            diagRun("java -version", List.of("java", "-version"));
+
+            if (matDir != null) {
+                diagRun("ls MAT dir", List.of("ls", "-l", matDir));
+            }
+
+            diagRun("MAT launcher without dump",
+                    List.of(exec.toString(), "-vmargs",
+                            "-" + javaOptions.replaceFirst("^-", "")));
+
+            if ("selfdump".equalsIgnoreCase(mode)) {
+
+                String id = "diag-" + UUID.randomUUID();
+                Path dir = workRoot.resolve(id).normalize();
+
+                Files.createDirectories(dir);
+
+                Path dump = dir.resolve("diag.hprof");
+
+                java.lang.management.ManagementFactory
+                        .getPlatformMXBean(
+                                com.sun.management.HotSpotDiagnosticMXBean.class)
+                        .dumpHeap(dump.toString(), true);
+
+                log.info("MAT-DIAG self heap dump created: {} MB",
+                        Files.size(dump) / 1048576);
+
+                Job diagJob = new Job(
+                        id,
+                        "diag.hprof",
+                        "QUEUED",
+                        "diagnostic",
+                        Instant.now().toString(),
+                        dir
+                );
+
+                runMat(diagJob, dump);
+
+                log.info("MAT-DIAG selfdump result: state={} message={} reports={}",
+                        diagJob.state, diagJob.message, diagJob.reports);
+
+                deleteTree(dir);
+            }
+
+            log.info("MAT-DIAG end");
+
+        } catch (Throwable t) {
+            log.error("MAT-DIAG failed", t);
+        }
+    }
+
+    // Runs a diagnostic command and logs its output.
+    private void diagRun(String label, List<String> command) {
+
+        try {
+            Path out = Files.createTempFile("mat-diag", ".txt");
+
+            Process process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(out.toFile())
+                    .start();
+
+            boolean finished = process.waitFor(3, TimeUnit.MINUTES);
+
+            if (!finished) {
+                process.destroyForcibly();
+            }
+
+            log.info("MAT-DIAG [{}] finished={} exit={}",
+                    label,
+                    finished,
+                    finished ? process.exitValue() : "timeout");
+
+            String[] lines = new String(
+                    Files.readAllBytes(out),
+                    java.nio.charset.StandardCharsets.UTF_8
+            ).split("\\R");
+
+            for (int i = 0; i < Math.min(lines.length, 80); i++) {
+                log.info("MAT-DIAG [{}] {}", label, lines[i]);
+            }
+
+            Files.deleteIfExists(out);
+
+        } catch (Exception e) {
+            log.error("MAT-DIAG [{}] could not be started", label, e);
+        }
+    }
+
 
     private boolean isWindows() {
         return System.getProperty("os.name")
