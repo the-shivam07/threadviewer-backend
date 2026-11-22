@@ -1,9 +1,11 @@
+
 import { Fragment, useState } from "react";
 import { downloadHeapPdf } from "./heapPdf";
 import { downloadMemoryPdf } from "./memoryPdf";
 import "./App.css";
 
-const API_BASE_URL = "https://threadviewer-backend.onrender.com/api/v1";
+//const API_BASE_URL = "https://threadviewer-backend.onrender.com/api/v1";
+const API_BASE_URL = "http://localhost:8081/api/v1";
 
 const STATE_COLORS = {
   RUNNABLE: "#4c91c0",
@@ -178,6 +180,30 @@ function RelationshipGraph({ relationships, emptyMessage, onSelectThread }) {
   );
 }
 
+
+function heapNumeric(value) {
+  if (value == null) return 0;
+  const text = String(value).replace(/,/g, "").trim();
+  const match = text.match(/-?\d+(?:\.\d+)?/);
+  if (!match) return 0;
+  const number = Number(match[0]);
+  if (!Number.isFinite(number)) return 0;
+  if (/\bGB\b/i.test(text)) return number * 1024 * 1024 * 1024;
+  if (/\bMB\b/i.test(text)) return number * 1024 * 1024;
+  if (/\bKB\b/i.test(text)) return number * 1024;
+  return number;
+}
+
+function heapClassLabel(item) {
+  return String(item?.["Class Name"] ?? item?.["Class"] ?? "Unknown class")
+    .replace(/All\s+objects?$/i, "").trim();
+}
+
+function heapFindValue(row, headers, terms) {
+  const header = headers.find((name) => terms.some((term) => name.toLowerCase().includes(term)));
+  return header ? row?.[header] : undefined;
+}
+
 function App() {
   const [file, setFile] = useState(null);
 
@@ -194,6 +220,8 @@ function App() {
   const [heapRetentionData, setHeapRetentionData] = useState(null);
   const [heapComponentsData, setHeapComponentsData] = useState(null);
   const [heapSuspectsData, setHeapSuspectsData] = useState(null);
+  const [heapDominatorData, setHeapDominatorData] = useState(null);
+  const [heapSelectedReport, setHeapSelectedReport] = useState("histogram");
 
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
@@ -329,6 +357,12 @@ function handleHeapFileChange(event) {
     setHeapFile(event.target.files?.[0] || null);
     setHeapError("");
     setHeapResult(null);
+    setHeapSelectedReport("histogram");
+    setHeapOverviewMetrics(null);
+    setHeapRetentionData(null);
+    setHeapComponentsData(null);
+    setHeapSuspectsData(null);
+    setHeapDominatorData(null);
 }
 
 const fetchHeapOverviewMetrics = async (jobId) => {
@@ -472,6 +506,118 @@ const fetchHeapComponentsData = async (jobId) => {
 
   return rows;
 };
+const fetchHeapDominatorData = async (jobId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/heap/jobs/${jobId}/reports/dominator`
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(
+      `Unable to fetch Dominator Tree report (${response.status}): ${errorText.slice(0, 180)}`
+    );
+  }
+
+  const html = await response.text();
+  const parsedDoc = new DOMParser().parseFromString(html, "text/html");
+  const tables = Array.from(parsedDoc.querySelectorAll("table.result, table"));
+
+  const normalizeHeader = (value) =>
+    String(value || "")
+      .replace(/\s+/g, " ")
+      .replace(/[,:]/g, "")
+      .trim()
+      .toLowerCase();
+
+  // MAT pages can contain navigation/layout tables as well as the result table.
+  // Select the table by its actual column headings, not by row count alone.
+  const candidates = tables.map((table) => {
+    const tableRows = Array.from(table.querySelectorAll("tr"));
+    const headerRowIndex = tableRows.findIndex((row) =>
+      row.querySelectorAll("th").length > 0
+    );
+
+    if (headerRowIndex < 0) {
+      return { table, score: -1, rows: [], headers: [] };
+    }
+
+    const headerRow = tableRows[headerRowIndex];
+    const headers = Array.from(headerRow.querySelectorAll("th")).map((cell) =>
+      cell.innerText.replace(/\s+/g, " ").trim()
+    );
+    const normalized = headers.map(normalizeHeader);
+
+    const hasRetained = normalized.some((header) => header.includes("retained heap"));
+    const hasName = normalized.some((header) =>
+      /class name|object|description|name/.test(header)
+    );
+    const hasShallow = normalized.some((header) => header.includes("shallow heap"));
+    const hasShare = normalized.some((header) =>
+      /%|percentage|retained heap/.test(header)
+    );
+
+    const dataRows = tableRows
+      .slice(headerRowIndex + 1)
+      .map((row) => {
+        const cells = Array.from(row.querySelectorAll("td"));
+        if (!cells.length) return null;
+
+        const values = cells.map((cell) =>
+          cell.innerText
+            .replace(/\s+/g, " ")
+            .replace(/[›»]\s*$/, "")
+            .trim()
+        );
+
+        if (!values.some(Boolean)) return null;
+
+        const item = {};
+        headers.forEach((header, index) => {
+          item[header || `Column ${index + 1}`] = values[index] ?? "N/A";
+        });
+
+        return item;
+      })
+      .filter(Boolean);
+
+    const score =
+      (hasRetained ? 5 : 0) +
+      (hasName ? 3 : 0) +
+      (hasShallow ? 2 : 0) +
+      (hasShare ? 1 : 0) +
+      Math.min(dataRows.length, 100) / 100;
+
+    return { table, score, rows: dataRows, headers };
+  });
+
+  const best = candidates
+    .filter((candidate) =>
+      candidate.score >= 8 &&
+      candidate.rows.length > 0 &&
+      candidate.headers.length > 1
+    )
+    .sort((a, b) => b.score - a.score)[0];
+
+  if (!best) {
+    const availableHeaders = candidates
+      .filter((candidate) => candidate.headers.length)
+      .map((candidate) => candidate.headers.join(" | "))
+      .slice(0, 3);
+
+    console.error("MAT Dominator table could not be identified.", {
+      tableCount: tables.length,
+      candidateHeaders: availableHeaders,
+      pageTitle: parsedDoc.title,
+    });
+
+    throw new Error(
+      "MAT Dominator result table with Class/Object and Retained Heap columns was not found."
+    );
+  }
+
+  return { headers: best.headers, rows: best.rows };
+};
+
 const fetchHeapSuspectsData = async (jobId) => {
   const response = await fetch(
     `${API_BASE_URL}/heap/jobs/${jobId}/reports/suspects`
@@ -537,6 +683,7 @@ async function handleHeapAnalyze() {
     setHeapLoading(true);
     setHeapError("");
     setHeapResult(null);
+    setHeapDominatorData(null);
 
     try {
         const formData = new FormData();
@@ -568,6 +715,15 @@ async function handleHeapAnalyze() {
             setHeapResult(data);
 
             if (data.status === "COMPLETED") {
+                const detailedReports = ["histogram", "dominator"]
+                    .filter((report) => data.reports?.includes(report));
+
+                setHeapSelectedReport(
+                    detailedReports.includes("histogram")
+                        ? "histogram"
+                        : detailedReports[0] || ""
+                );
+
                 const retentionData = await fetchHeapRetentionData(data.jobId);
                 const componentsData = await fetchHeapComponentsData(data.jobId);
                 let suspectsData = null;
@@ -582,6 +738,17 @@ async function handleHeapAnalyze() {
                 setHeapSuspectsData(suspectsData);
                 setHeapComponentsData(componentsData);
                 setHeapRetentionData(retentionData);
+
+                let dominatorData = null;
+                if (data.reports?.includes("dominator")) {
+                  try {
+                    dominatorData = await fetchHeapDominatorData(data.jobId);
+                  } catch (dominatorError) {
+                    console.warn("Dominator Tree data unavailable:", dominatorError.message);
+                  }
+                }
+                setHeapDominatorData(dominatorData);
+
                 const overviewMetrics = await fetchHeapOverviewMetrics(data.jobId);
 
                 setHeapOverviewMetrics(overviewMetrics);
@@ -623,12 +790,13 @@ function handleMemoryGeneratePdf() {
 }
 
 function handleHeapGeneratePdf() {
+  setHeapError("");
   if (!heapResult || heapResult.status !== "COMPLETED") {
     setHeapError("Complete a heap dump analysis before downloading the PDF.");
     return;
   }
 
-  try {
+  try{
     downloadHeapPdf({
       fileName: heapResult.fileName || heapFile?.name || "heap-dump",
       jobId: heapResult.jobId,
@@ -636,10 +804,15 @@ function handleHeapGeneratePdf() {
       overview: heapOverviewMetrics,
       retention: heapRetentionData,
       components: heapComponentsData,
+      histogram: heapComponentsData,
+      dominator: heapDominatorData,
       suspects: heapSuspectsData,
     });
   } catch (err) {
-    setHeapError(err?.message || "Unable to generate the Heap Analysis PDF.");
+    console.error("Heap PDF download failed:", err);
+    const message = err?.message || String(err) || "Unknown PDF generation error";
+    setHeapError(`Heap PDF download failed: ${message}`);
+    window.alert(`Heap PDF download failed: ${message}`);
   }
 }
 
@@ -1111,226 +1284,79 @@ const methodFrequency =
     <section className="analysis-report" id="heap-report">
 
 
-{heapResult.status === "COMPLETED" && heapOverviewMetrics && (
-    <div className="heap-overview">
-        <h2>Heap Overview</h2>
-
-        <div className="heap-overview-cards">
-            <article className="heap-overview-card">
-                <span>Used Heap</span>
-                <strong>{heapOverviewMetrics.usedHeap}</strong>
-            </article>
-
-            <article className="heap-overview-card">
-                <span>Total Objects</span>
-                <strong>{heapOverviewMetrics.totalObjects}</strong>
-            </article>
-
-            <article className="heap-overview-card">
-                <span>Total Classes</span>
-                <strong>{heapOverviewMetrics.totalClasses}</strong>
-            </article>
-
-            <article className="heap-overview-card">
-                <span>Class Loaders</span>
-                <strong>{heapOverviewMetrics.classLoaders}</strong>
-            </article>
-
-            <article className="heap-overview-card">
-                <span>GC Roots</span>
-                <strong>{heapOverviewMetrics.gcRoots}</strong>
-            </article>
-
-            <article className="heap-overview-card">
-                <span>File Format</span>
-                <strong>{heapOverviewMetrics.format}</strong>
-            </article>
-        </div>
+{heapResult.status === "COMPLETED" && (
+  <div className="heap-dashboard">
+    <div className="heap-dashboard-banner">
+      <div className="heap-brand-mark">▱</div>
+      <div><h1>HEAP ANALYSER</h1><p>Memory Diagnostic Report</p></div>
+      <span className="heap-complete-pill">✓ COMPLETED</span>
     </div>
+
+    <div className="heap-report-meta">
+      <span><b>File:</b> {heapResult.fileName || heapFile?.name || "Not available"}</span>
+      <span><b>Analysis Time:</b> {heapResult.createdAt ? new Date(heapResult.createdAt).toLocaleString() : "Not available"}</span>
+      <span><b>Job ID:</b> {heapResult.jobId || "Not available"}</span>
+    </div>
+
+    <div className="heap-dashboard-tabs" role="tablist" aria-label="Heap report sections">
+      <button type="button" role="tab" aria-selected={heapSelectedReport === "histogram"} className={heapSelectedReport === "histogram" ? "active" : ""} onClick={() => setHeapSelectedReport("histogram")}>Heap Overview & Histogram</button>
+      <button type="button" role="tab" aria-selected={heapSelectedReport === "dominator"} className={heapSelectedReport === "dominator" ? "active" : ""} onClick={() => setHeapSelectedReport("dominator")}>Dominator Tree</button>
+    </div>
+
+    {heapSelectedReport === "histogram" ? (() => {
+      const histogramRows = (Array.isArray(heapComponentsData) ? heapComponentsData : []).filter((row) => !/total:/i.test(heapClassLabel(row)));
+      const topRows = histogramRows.slice().sort((a,b) => heapNumeric(b["Shallow Heap"]) - heapNumeric(a["Shallow Heap"])).slice(0,8);
+      const palette = ["#2584c7", "#20aaa7", "#ff9d2e", "#8d63c7", "#8797a8", "#3b9b70", "#d36c75", "#6687c8"];
+      const totalShallow = topRows.reduce((sum,row) => sum + heapNumeric(row["Shallow Heap"]),0);
+      let cursor = 0;
+      const stops = topRows.map((row,i) => { const pct = totalShallow ? heapNumeric(row["Shallow Heap"])/totalShallow*100 : 0; const part = `${palette[i%palette.length]} ${cursor}% ${cursor+pct}%`; cursor += pct; return part; });
+      const pieStyle = { background: stops.length ? `conic-gradient(${stops.join(",")})` : "#e8edf2" };
+      return <>
+        <section className="heap-dashboard-section">
+          <h2>Heap Overview</h2>
+          <div className="heap-kpi-grid">
+            {[ ["Used Heap",heapOverviewMetrics?.usedHeap], ["Total Objects",heapOverviewMetrics?.totalObjects], ["Total Classes",heapOverviewMetrics?.totalClasses], ["GC Roots",heapOverviewMetrics?.gcRoots] ].map(([label,value]) => <article className="heap-kpi-card" key={label}><span>{label}</span><strong>{value ?? "Not available"}</strong></article>)}
+          </div>
+        </section>
+        <section className="heap-dashboard-section">
+          <h2>Heap Distribution by Class (Histogram)</h2>
+          <div className="heap-histogram-layout">
+            <div className="heap-pie-chart" style={pieStyle}><div><strong>{heapOverviewMetrics?.usedHeap || "Heap"}</strong><span>Total Heap</span></div></div>
+            <div className="heap-pie-legend">{topRows.slice(0,6).map((row,i) => { const share = totalShallow ? heapNumeric(row["Shallow Heap"])/totalShallow*100 : 0; return <div className="heap-legend-row" key={`${heapClassLabel(row)}-${i}`}><i style={{background:palette[i%palette.length]}}/><span>{heapClassLabel(row)}</span><b>{share.toFixed(1)}%</b></div>; })}</div>
+          </div>
+        </section>
+        <section className="heap-dashboard-section">
+          <h2>Top 8 Classes by Shallow Heap</h2>
+          <div className="heap-dashboard-table-wrap"><table className="heap-dashboard-table"><thead><tr><th>#</th><th>Class Name</th><th>Objects</th><th>Shallow Heap</th><th>Retained Heap</th></tr></thead><tbody>{topRows.map((row,i)=><tr key={`${heapClassLabel(row)}-${i}`}><td>{i+1}</td><td>{heapClassLabel(row)}</td><td>{row["Objects"] ?? "N/A"}</td><td>{formatHeapBytes(row["Shallow Heap"])}</td><td>{Number.isFinite(Number(String(row["Retained Heap"] ?? "").replace(/,/g,""))) ? formatHeapBytes(row["Retained Heap"]) : "Not available"}</td></tr>)}</tbody></table></div>
+        </section>
+      </>;
+    })() : (() => {
+      const headers = heapDominatorData?.headers || [];
+      const rows = (heapDominatorData?.rows || []).slice(0,10);
+      const nameHeader = headers.find(h => /class|object|name|description/i.test(h)) || headers[0];
+      const retainedHeader = headers.find(h => /retained heap/i.test(h));
+      const shallowHeader = headers.find(h => /shallow heap/i.test(h));
+      const percentHeader = headers.find(h => /%|percentage/i.test(h));
+      const first = rows[0] || {};
+      const topName = first[nameHeader] || "Not available";
+      const topRetained = first[retainedHeader] || heapRetentionData?.[0]?.["Retained Heap Size"] || "Not available";
+      const topPercent = first[percentHeader] || heapRetentionData?.[0]?.["Retained Heap, %"] || "Not available";
+      return <>
+        <section className="heap-dashboard-section"><h2>Dominator Tree Analysis</h2><p className="heap-section-subtitle">Objects that retain the largest amount of heap memory.</p>
+          <div className="heap-kpi-grid heap-dominator-kpis">
+            {[ ["Dominator Entries",heapDominatorData?.rows?.length ?? 0], ["Top Retained Heap",retainedHeader ? first[retainedHeader] : formatHeapBytes(topRetained)], ["Top Dominator",topName], ["Heap Share",topPercent] ].map(([label,value])=><article className="heap-kpi-card" key={label}><span>{label}</span><strong>{value ?? "Not available"}</strong></article>)}
+          </div>
+        </section>
+        <section className="heap-dashboard-section"><h2>Top 10 Dominator Objects</h2>
+          {rows.length ? <div className="heap-dashboard-table-wrap"><table className="heap-dashboard-table"><thead><tr><th>#</th><th>Dominator Object / Class</th><th>Shallow Heap</th><th>Retained Heap</th><th>Heap Share</th></tr></thead><tbody>{rows.map((row,i)=><tr key={i}><td>{i+1}</td><td>{row[nameHeader] || Object.values(row)[0] || "N/A"}</td><td>{row[shallowHeader] || "Not available"}</td><td>{row[retainedHeader] || "Not available"}</td><td>{row[percentHeader] || "Not available"}</td></tr>)}</tbody></table></div> : <p className="empty-message">Dominator Tree data is not available.</p>}
+        </section>
+        <section className="heap-key-finding"><h3>Key Finding</h3><p><strong>{topName}</strong> is the highest-ranked dominator{topRetained !== "Not available" ? ` and retains ${topRetained}` : ""}{topPercent !== "Not available" ? ` (${topPercent} of the heap)` : ""}. Review its references in MAT before concluding that it represents a memory leak.</p></section>
+      </>;
+    })()}
+
+    <div className="heap-dashboard-footer"><span>HEAP ANALYSER</span><span>Heap Dump Analysis Report</span><button type="button" className="primary-button" onClick={handleHeapGeneratePdf}>Download Heap Analysis PDF</button></div>
+  </div>
 )}
-
-{heapResult.status === "COMPLETED" &&
-  Array.isArray(heapRetentionData) &&
-  heapRetentionData.length > 0 && (
-    <section className="heap-retention-section">
-      <h2>Memory Retention Analysis</h2>
-      <p>Objects retaining the highest amount of heap memory.</p>
-
-      <div className="heap-retention-cards">
-        <article className="heap-retention-card">
-          <span>Number of Objects</span>
-          <strong>
-            {heapRetentionData[0]["Number of Objects"] ?? "N/A"}
-          </strong>
-        </article>
-
-        <article className="heap-retention-card">
-          <span>Retained Heap</span>
-          <strong>
-{formatHeapBytes(heapRetentionData[0]["Retained Heap Size"])}          </strong>
-        </article>
-
-        <article className="heap-retention-card">
-          <span>Heap Percentage</span>
-          <strong>
-            {heapRetentionData[0]["Retained Heap, %"] ?? "N/A"}
-          </strong>
-        </article>
-      </div>
-
-      <div className="heap-retention-table">
-        <h3>Top Retained Objects</h3>
-
-        <table>
-          <thead>
-            <tr>
-              <th>Object / Class</th>
-              <th>Objects</th>
-              <th>Used Heap</th>
-              <th>Retained Heap</th>
-              <th>Heap %</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {heapRetentionData.map((item, index) => (
-              <tr key={index}>
-                <td>{(item["Label"] ?? "N/A").replace(/All\s+\d+\s+objects?$/i, "").trim()}</td>
-                <td>{item["Number of Objects"] ?? "N/A"}</td>
-                <td>{item["Used Heap Size"] ?? "N/A"}</td>
-                <td>{formatHeapBytes(item["Retained Heap Size"])}</td>
-                <td>{item["Retained Heap, %"] ?? "N/A"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  )}
-     {heapResult.status === "COMPLETED" &&
-       Array.isArray(heapComponentsData) &&
-       heapComponentsData.length > 0 && (
-         <section className="heap-components-section">
-           <h2>Components Analysis</h2>
-           <p>Class-wise memory usage in the heap dump.</p>
-
-           <div className="heap-components-summary">
-             <article>
-               <span>Total Components</span>
-               <strong>{heapComponentsData.length}</strong>
-             </article>
-
-             <article>
-               <span>Top Memory Consumer</span>
-               <strong>
-                 {heapComponentsData[0]["Class Name"] ?? "N/A"}
-               </strong>
-             </article>
-           </div>
-
-           <div className="heap-components-table">
-             <h3>Class-wise Memory Distribution</h3>
-
-             <table>
-               <thead>
-                 <tr>
-                   <th>Class Name</th>
-                   <th>Objects</th>
-                   <th>Shallow Heap</th>
-                   <th>Retained Heap</th>
-                 </tr>
-               </thead>
-
-               <tbody>
-                 {heapComponentsData.map((item, index) => (
-                   <tr key={index}>
-                     <td>{(item["Class Name"] ?? "N/A")
-                         .replace(/All\s+objects?$/i, "")
-                         .trim()}</td>
-                     <td>{item["Objects"] ?? "N/A"}</td>
-                     <td>{formatHeapBytes(item["Shallow Heap"])}</td>
-                     <td>
-                       {Number.isFinite(
-                         Number(String(item["Retained Heap"] ?? "").replace(/,/g, ""))
-                       )
-                         ? formatHeapBytes(item["Retained Heap"])
-                         : "Not available"}
-                     </td>
-                      </tr>
-                 ))}
-               </tbody>
-             </table>
-           </div>
-         </section>
-       )}
-{heapResult.status === "COMPLETED" &&
-  heapSuspectsData && (
-    <section className="heap-suspects-section">
-      <h2>Leak Suspects Analysis</h2>
-      <p>Potential memory leak suspects identified by Eclipse MAT.</p>
-
-      <div className="heap-suspects-cards">
-        <article>
-          <span>Suspected Thread</span>
-          <strong>{heapSuspectsData.suspectThread}</strong>
-        </article>
-
-        <article>
-          <span>Retained Heap</span>
-          <strong>{heapSuspectsData.retainedHeap} bytes</strong>
-        </article>
-
-        <article>
-          <span>Heap Percentage</span>
-          <strong>{heapSuspectsData.heapPercentage}</strong>
-        </article>
-
-        <article>
-          <span>Accumulated Object</span>
-          <strong>{heapSuspectsData.accumulatedObject}</strong>
-        </article>
-      </div>
-
-      <div className="heap-suspects-stack">
-        <h3>Significant Stack Frame</h3>
-        <p>{heapSuspectsData.stackFrame}</p>
-      </div>
-    </section>
-  )}
-        <div className="report-heading">
-            <div>
-                <h2>Heap Dump Analysis Report</h2>
-                <p>Your ThreadViewer heap analysis results.</p>
-
-                <p className="report-file-name">
-                    <strong>Heap file:</strong>{" "}
-                    {heapResult.fileName || heapFile?.name || "Not available"}
-                </p>
-
-                <p>
-                    <strong>Job ID:</strong> {heapResult.jobId}
-                </p>
-
-                <p>
-                    <strong>Status:</strong> {heapResult.status}
-                </p>
-
-                {heapResult.message && <p>{heapResult.message}</p>}
-            </div>
-
-            {heapResult.status === "COMPLETED" && (
-                <div className="report-actions">
-                    <span className="report-status">Analysis complete</span>
-                    <button
-                        type="button"
-                        className="primary-button"
-                        onClick={handleHeapGeneratePdf}
-                    >
-                        Download Heap Analysis PDF
-                    </button>
-                </div>
-            )}
-        </div>
 
     </section>
 )}

@@ -24,9 +24,8 @@ public class ThreadAnalysisController {
     private final ThreadAnalysisService analysisService;
     private final ThreadDumpParser parser;
 
-    public ThreadAnalysisController(
-            ThreadAnalysisService analysisService,
-            ThreadDumpParser parser) {
+    public ThreadAnalysisController(ThreadAnalysisService analysisService, ThreadDumpParser parser)
+    {
         this.analysisService = analysisService;
         this.parser = parser;
     }
