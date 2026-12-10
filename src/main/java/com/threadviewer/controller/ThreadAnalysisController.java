@@ -1,9 +1,10 @@
-
 package com.threadviewer.controller;
 
+import com.threadviewer.dto.DashboardResponse;
 import com.threadviewer.dto.ThreadAnalysisResult;
 import com.threadviewer.dto.ThreadDumpData;
 import com.threadviewer.parser.ThreadDumpParser;
+import com.threadviewer.service.RuntimeMetricsService;
 import com.threadviewer.service.ThreadAnalysisService;
 import org.springframework.http.HttpStatus;
 import org.springframework.util.StringUtils;
@@ -23,92 +24,73 @@ public class ThreadAnalysisController {
 
     private final ThreadAnalysisService analysisService;
     private final ThreadDumpParser parser;
+    private final RuntimeMetricsService runtimeMetricsService;
 
-    public ThreadAnalysisController(ThreadAnalysisService analysisService, ThreadDumpParser parser)
-    {
+    public ThreadAnalysisController(
+            ThreadAnalysisService analysisService,
+            ThreadDumpParser parser,
+            RuntimeMetricsService runtimeMetricsService) {
         this.analysisService = analysisService;
         this.parser = parser;
+        this.runtimeMetricsService = runtimeMetricsService;
     }
 
     @PostMapping("/analyze")
-    public ThreadAnalysisResult analyze(
-            @RequestBody ThreadDumpData dump) {
+    public ThreadAnalysisResult analyze(@RequestBody ThreadDumpData dump) {
         return analysisService.analyze(dump);
     }
 
+    // Existing endpoint retained for compatibility with older frontend versions.
     @PostMapping("/upload")
-    public ThreadAnalysisResult uploadAndAnalyze(
-            @RequestParam("file") MultipartFile file) {
+    public ThreadAnalysisResult uploadAndAnalyze(@RequestParam("file") MultipartFile file) {
+        return analyzeUploadedFile(file);
+    }
 
-        // 1. Check empty file
-        if (file.isEmpty()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Please upload a non-empty thread dump file"
-            );
+    // Combined endpoint used by the updated dashboard frontend.
+    @PostMapping("/dashboard/upload")
+    public DashboardResponse uploadAndAnalyzeDashboard(@RequestParam("file") MultipartFile file) {
+        ThreadAnalysisResult threadAnalysis = analyzeUploadedFile(file);
+        return new DashboardResponse(threadAnalysis, runtimeMetricsService.getRuntimeMetrics());
+    }
+
+    private ThreadAnalysisResult analyzeUploadedFile(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Please upload a non-empty thread dump file");
         }
 
-        // 2. Validate file extension
         String originalFilename = file.getOriginalFilename();
-
-        String filename = StringUtils.cleanPath(
-                originalFilename == null ? "" : originalFilename
-        );
-
+        String filename = StringUtils.cleanPath(originalFilename == null ? "" : originalFilename);
         String extension = filename.contains(".")
-                ? filename.substring(filename.lastIndexOf('.') + 1)
-                .toLowerCase(Locale.ROOT)
+                ? filename.substring(filename.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT)
                 : "";
 
         if (!List.of("txt", "tdump", "log").contains(extension)) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Unsupported file type. Allowed: txt, tdump, log"
-            );
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Unsupported file type. Allowed: txt, tdump, log");
         }
 
-        // 3. Check file size: maximum 10 MB
         long maxFileSize = 10L * 1024 * 1024;
-
         if (file.getSize() > maxFileSize) {
-            throw new ResponseStatusException(
-                    HttpStatus.PAYLOAD_TOO_LARGE,
-                    "File size must not exceed 10 MB"
-            );
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "File size must not exceed 10 MB");
         }
 
         Path tempFile = null;
-
         try {
-            // 4. Create temporary file
-            tempFile = Files.createTempFile(
-                    "threadviewer-", ".txt"
-            );
-
-            // 5. Copy uploaded content to temporary file
+            tempFile = Files.createTempFile("threadviewer-", ".txt");
             file.transferTo(tempFile);
-
-            // 6. Parse the thread dump
-            ThreadDumpData dump =
-                    parser.parse(tempFile.toString());
-
-            // 7. Analyze parsed data
+            ThreadDumpData dump = parser.parse(tempFile.toString());
             return analysisService.analyze(dump);
-
         } catch (IOException e) {
-            throw new ResponseStatusException(
-                    HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Unable to process thread dump file",
-                    e
-            );
-
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Unable to process thread dump file", e);
         } finally {
-            // 8. Attempt temporary file cleanup
             if (tempFile != null) {
                 try {
                     Files.deleteIfExists(tempFile);
-                } catch (IOException e) {
-                    // Production code should log cleanup failures.
+                } catch (IOException ignored) {
+                    // Temporary-file cleanup failure does not change analysis result.
                 }
             }
         }

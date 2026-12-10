@@ -1,115 +1,32 @@
 package com.threadviewer.dto;
 
 public class RuntimeMetricsResponse {
-    private double tomcatBusyThreads;
-    private double tomcatCurrentThreads;
-    private double tomcatMaxThreads;
-    private double tomcatFreeThreads;
+    private Double tomcatBusyThreads, tomcatCurrentThreads, tomcatMaxThreads, tomcatFreeThreads;
+    private Double liveJvmThreads, peakJvmThreads, processCpuUsage, systemCpuUsage;
+    private Double activeDbConnections, idleDbConnections, pendingDbConnections, maxDbConnections;
 
-    private double liveJvmThreads;
-    private double peakJvmThreads;
-
-    private double processCpuUsage;
-    private double systemCpuUsage;
-
-    private double activeDbConnections;
-    private double idleDbConnections;
-    private double pendingDbConnections;
-    private double maxDbConnections;
-
-    public double getProcessCpuUsage() {
-        return processCpuUsage;
-    }
-
-    public void setProcessCpuUsage(double processCpuUsage) {
-        this.processCpuUsage = processCpuUsage;
-    }
-
-    public double getTomcatBusyThreads() {
-        return tomcatBusyThreads;
-    }
-
-    public void setTomcatBusyThreads(double tomcatBusyThreads) {
-        this.tomcatBusyThreads = tomcatBusyThreads;
-    }
-
-    public double getTomcatCurrentThreads() {
-        return tomcatCurrentThreads;
-    }
-
-    public void setTomcatCurrentThreads(double tomcatCurrentThreads) {
-        this.tomcatCurrentThreads = tomcatCurrentThreads;
-    }
-
-    public double getTomcatMaxThreads() {
-        return tomcatMaxThreads;
-    }
-
-    public void setTomcatMaxThreads(double tomcatMaxThreads) {
-        this.tomcatMaxThreads = tomcatMaxThreads;
-    }
-
-    public double getTomcatFreeThreads() {
-        return tomcatFreeThreads;
-    }
-
-    public void setTomcatFreeThreads(double tomcatFreeThreads) {
-        this.tomcatFreeThreads = tomcatFreeThreads;
-    }
-
-    public double getLiveJvmThreads() {
-        return liveJvmThreads;
-    }
-
-    public void setLiveJvmThreads(double liveJvmThreads) {
-        this.liveJvmThreads = liveJvmThreads;
-    }
-
-    public double getPeakJvmThreads() {
-        return peakJvmThreads;
-    }
-
-    public void setPeakJvmThreads(double peakJvmThreads) {
-        this.peakJvmThreads = peakJvmThreads;
-    }
-
-    public double getSystemCpuUsage() {
-        return systemCpuUsage;
-    }
-
-    public void setSystemCpuUsage(double systemCpuUsage) {
-        this.systemCpuUsage = systemCpuUsage;
-    }
-
-    public double getActiveDbConnections() {
-        return activeDbConnections;
-    }
-
-    public void setActiveDbConnections(double activeDbConnections) {
-        this.activeDbConnections = activeDbConnections;
-    }
-
-    public double getIdleDbConnections() {
-        return idleDbConnections;
-    }
-
-    public void setIdleDbConnections(double idleDbConnections) {
-        this.idleDbConnections = idleDbConnections;
-    }
-
-    public double getPendingDbConnections() {
-        return pendingDbConnections;
-    }
-
-    public void setPendingDbConnections(double pendingDbConnections) {
-        this.pendingDbConnections = pendingDbConnections;
-    }
-
-    public double getMaxDbConnections() {
-        return maxDbConnections;
-    }
-
-    public void setMaxDbConnections(double maxDbConnections) {
-        this.maxDbConnections = maxDbConnections;
-    }
+    public Double getTomcatBusyThreads() { return tomcatBusyThreads; }
+    public void setTomcatBusyThreads(Double value) { this.tomcatBusyThreads = value; }
+    public Double getTomcatCurrentThreads() { return tomcatCurrentThreads; }
+    public void setTomcatCurrentThreads(Double value) { this.tomcatCurrentThreads = value; }
+    public Double getTomcatMaxThreads() { return tomcatMaxThreads; }
+    public void setTomcatMaxThreads(Double value) { this.tomcatMaxThreads = value; }
+    public Double getTomcatFreeThreads() { return tomcatFreeThreads; }
+    public void setTomcatFreeThreads(Double value) { this.tomcatFreeThreads = value; }
+    public Double getLiveJvmThreads() { return liveJvmThreads; }
+    public void setLiveJvmThreads(Double value) { this.liveJvmThreads = value; }
+    public Double getPeakJvmThreads() { return peakJvmThreads; }
+    public void setPeakJvmThreads(Double value) { this.peakJvmThreads = value; }
+    public Double getProcessCpuUsage() { return processCpuUsage; }
+    public void setProcessCpuUsage(Double value) { this.processCpuUsage = value; }
+    public Double getSystemCpuUsage() { return systemCpuUsage; }
+    public void setSystemCpuUsage(Double value) { this.systemCpuUsage = value; }
+    public Double getActiveDbConnections() { return activeDbConnections; }
+    public void setActiveDbConnections(Double value) { this.activeDbConnections = value; }
+    public Double getIdleDbConnections() { return idleDbConnections; }
+    public void setIdleDbConnections(Double value) { this.idleDbConnections = value; }
+    public Double getPendingDbConnections() { return pendingDbConnections; }
+    public void setPendingDbConnections(Double value) { this.pendingDbConnections = value; }
+    public Double getMaxDbConnections() { return maxDbConnections; }
+    public void setMaxDbConnections(Double value) { this.maxDbConnections = value; }
 }

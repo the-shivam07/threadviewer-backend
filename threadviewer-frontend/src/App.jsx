@@ -1,12 +1,10 @@
-
 import { Fragment, useState } from "react";
 import { downloadHeapPdf } from "./heapPdf";
 import { downloadMemoryPdf } from "./memoryPdf";
 import "./App.css";
 
 //const API_BASE_URL = "https://threadviewer-backend.onrender.com/api/v1";
-const API_BASE_URL = "http://localhost:8081/api/v1";
-
+const API_BASE_URL = "http://localhost:8181/api/v1";
 const STATE_COLORS = {
   RUNNABLE: "#4c91c0",
   BLOCKED: "#d96b63",
@@ -204,6 +202,545 @@ function heapFindValue(row, headers, terms) {
   return header ? row?.[header] : undefined;
 }
 
+
+function PictureOneDashboard({ result, threads }) {
+    const [expandedWebGroups, setExpandedWebGroups] = useState({});
+  const [selectedWebThread, setSelectedWebThread] = useState(null);
+  const [showAllAlerts, setShowAllAlerts] = useState(false);
+  const all = Array.isArray(threads) ? threads : [];
+  const findings = Array.isArray(result?.diagnosticFindings) ? result.diagnosticFindings : [];
+  const states = result?.threadStateCounts || {};
+  const countState = (key) => Number(states[key] ?? all.filter(t => String(t?.state || "").toUpperCase() === key).length);
+  const threadLabel = t => t?.name || t?.threadName || "Unnamed thread";
+  const stackOf = t => getStackTrace(t);
+  const webThreads = all.filter(t =>
+    /(?:http|https|ajp)-(?:nio|bio|apr)-.*-exec-/i.test(threadLabel(t))
+  );
+  // Classify only from positive stack-trace evidence. WAITING/TIMED_WAITING
+  // by itself is not proof that a servlet worker is idle.
+const classifyWebThread = t => {
+  const trace = stackOf(t);
+  const state = String(t?.state || "").toUpperCase();
+
+  if (state === "BLOCKED") {
+    return { label: "Blocked", kind: "blocked", category: "blocked" };
+  }
+
+  if (/HikariPool\.getConnection|DataSource\.getConnection|ConcurrentBag\.borrow|connection pool/i.test(trace)) {
+    return { label: "DB wait", kind: "db", category: "db" };
+  }
+
+  if (/(?:java\.net\.http|org\.apache\.http|okhttp3?|RestTemplate|WebClient|HttpURLConnection|SocketDispatcher\.read0)/i.test(trace) &&
+      !/(?:jdbc|PreparedStatement|QueryExecutor|HikariPool|ConcurrentBag)/i.test(trace)) {
+    return { label: "API", kind: "api", category: "api" };
+  }
+
+  if (/(?:executeQuery|executeUpdate|PreparedStatement|Statement\.execute|QueryExecutor|org\.hibernate\.loader|org\.springframework\.jdbc)/i.test(trace)) {
+    return { label: "Query", kind: "query", category: "query" };
+  }
+
+  const idleQueueWait = /(?:org\.apache\.tomcat\.util\.threads\.TaskQueue\.take|java\.util\.concurrent\.LinkedBlockingQueue\.take|java\.util\.concurrent\.ArrayBlockingQueue\.take|ThreadPoolExecutor\.getTask)/i.test(trace);
+
+  if (idleQueueWait && (state === "WAITING" || state === "TIMED_WAITING")) {
+    return { label: "Free", kind: "free", category: "free" };
+  }
+
+  return { label: "Unknown", kind: "unknown", category: "unknown" };
+};
+
+  const webClassifications = webThreads.map(thread => ({
+      thread,
+      ...classifyWebThread(thread)
+  }));
+
+  const webCounts = webClassifications.reduce((counts, item) => {
+      counts[item.category] = (counts[item.category] || 0) + 1;
+      return counts;
+  }, { db: 0, query: 0, api: 0, free: 0, unknown: 0, blocked: 0 });
+
+const webGroupConfig = [
+  { key: "db", label: "DB Wait", color: "#FF5252" },
+  { key: "query", label: "Slow Query / IO", color: "#FFB74D" },
+  { key: "api", label: "External API", color: "#38BDF8" },
+  { key: "blocked", label: "Blocked", color: "#A855F7" },
+  { key: "free", label: "Free / Idle", color: "#4ADE80" },
+  { key: "unknown", label: "Unknown", color: "#9CA3AF" },
+];
+
+const webGroups = webGroupConfig.map(category => {
+  const groupThreads = webClassifications
+    .filter(item => item.category === category.key)
+    .map(item => item.thread);
+
+  const methodCounts = {};
+
+  groupThreads.forEach(thread => {
+    const match = stackOf(thread).match(/^\s*at\s+([^\s(]+)/m);
+    const method = match?.[1] || "Method not available";
+    methodCounts[method] = (methodCounts[method] || 0) + 1;
+  });
+
+  const topMethod = Object.entries(methodCounts)
+    .sort((a, b) => b[1] - a[1])[0]?.[0] || "Method not available";
+
+  return {
+    ...category,
+    threads: groupThreads,
+    count: groupThreads.length,
+    percentage: webThreads.length
+      ? (groupThreads.length / webThreads.length) * 100
+      : 0,
+    topMethod,
+  };
+});
+
+const toggleWebGroup = key => {
+  setExpandedWebGroups(previous => ({
+    ...previous,
+    [key]: !previous[key],
+  }));
+};
+
+const webPoolMax = 10; // Confirmed configured HTTP thread-pool maximum
+const observedWebThreads = webThreads.length;
+const freeWebThreads = webCounts.free;
+const unknownWebThreads = webCounts.unknown;
+
+const busyWebThreads =
+  webCounts.db + webCounts.query + webCounts.api + webCounts.blocked;
+
+const utilizationPercent =
+  observedWebThreads > 0
+    ? Math.round((busyWebThreads / observedWebThreads) * 100)
+    : 0;
+
+const freePercent =
+  webPoolMax > 0
+    ? (freeWebThreads / webPoolMax) * 100
+    : 0;
+
+const isPoolExhausted =
+  observedWebThreads >= webPoolMax &&
+  freeWebThreads === 0 &&
+  unknownWebThreads === 0 &&
+  busyWebThreads >= webPoolMax;
+
+const webAvailabilityStatus =
+  observedWebThreads === 0
+    ? "unavailable"
+    : freeWebThreads === 0
+      ? "critical"
+      : freePercent <= 30
+        ? "warning"
+        : "healthy";
+
+const webAvailabilityColor = {
+  critical: {
+    number: "#FF5252",
+    line: "#FF8A80"
+  },
+  warning: {
+    number: "#FFB74D",
+    line: "#FFE082"
+  },
+  healthy: {
+    number: "#4ADE80",
+    line: "#86EFAC"
+  }
+};
+
+const webColors = webAvailabilityColor[webAvailabilityStatus] || {
+  number: "#9CA3AF",
+  line: "#9CA3AF"
+};
+
+const webAvailabilityText =
+  observedWebThreads === 0
+    ? "Web thread information unavailable"
+    : isPoolExhausted
+      ? "100% Busy · Pool Exhausted"
+      : `${freeWebThreads} Idle · ${busyWebThreads} Busy (${utilizationPercent}% Utilized)`;
+
+
+const dbWaitThreads = all.filter(t =>
+    /HikariPool.*getConnection|DataSource.*getConnection|ConcurrentBag.*borrow|ConnectionPool.*borrowConnection|BasicDataSource.*getConnection|connection pool/i.test(stackOf(t))
+);
+
+const dbWaitingCount = dbWaitThreads.length;
+
+const dbPoolMethod = dbWaitingCount === 0
+    ? "No threads waiting"
+    : dbWaitThreads.some(t => /HikariPool.*getConnection/i.test(stackOf(t)))
+        ? "HikariPool.getConnection"
+        : dbWaitThreads.some(t => /ConnectionPool.*borrowConnection/i.test(stackOf(t)))
+            ? "ConnectionPool.borrowConnection"
+            : dbWaitThreads.some(t => /BasicDataSource.*getConnection/i.test(stackOf(t)))
+                ? "BasicDataSource.getConnection"
+                : "DataSource.getConnection";
+
+const dbWaitStatus =
+    dbWaitingCount === 0
+        ? "healthy"
+        : dbWaitingCount <= 2
+            ? "warning"
+            : "critical";
+
+const cpuThreads = (Array.isArray(result?.cpuConsumingThreads)
+    ? result.cpuConsumingThreads
+    : []
+).filter(t => Number.isFinite(Number(t?.cpuTimeMillis)));
+
+const runawayCpuThreads = cpuThreads.filter(t =>
+    Number(t.cpuTimeMillis) > 900000 &&
+    !/GC Thread|G1 |ZGC|Shenandoah|C2 Compiler|CompilerThread/i.test(
+        t.threadName || t.name || ""
+    )
+);
+
+const highCpuThreadCount = runawayCpuThreads.length;
+
+const totalCombinedCpu = (
+    runawayCpuThreads.reduce(
+        (sum, t) => sum + Number(t.cpuTimeMillis), 0
+    ) / 3600000
+).toFixed(1);
+
+const cpuDataAvailable = cpuThreads.length > 0;
+
+const cpuStatus =
+    highCpuThreadCount === 0 ? "healthy" :
+    highCpuThreadCount <= 2 ? "warning" : "critical";
+
+const cpuSubtext = !cpuDataAvailable
+    ? "CPU time not recorded in dump"
+    : highCpuThreadCount > 0
+        ? `≈ ${totalCombinedCpu} h CPU combined`
+        : "No CPU hogs detected";
+
+  const total = Number(result?.totalThreads ?? all.length);
+  const runnable = countState("RUNNABLE"), timed = countState("TIMED_WAITING");
+  const waiting = countState("WAITING"), blocked = countState("BLOCKED");
+  const stateTotal = runnable + timed + waiting + blocked;
+const alertFindings = findings
+  .filter(f => {
+    const severity = String(f?.severity || "").toUpperCase();
+    return severity === "CRITICAL" || severity === "WARNING";
+  })
+  .sort((a, b) => {
+    const rank = value =>
+      String(value?.severity || "").toUpperCase() === "CRITICAL" ? 0 : 1;
+
+    return rank(a) - rank(b);
+  });
+
+const alerts = alertFindings.length > 0
+  ? alertFindings
+  : result?.deadlockDetected
+    ? [{
+        title: "Deadlock detected",
+        rootCause: "A lock cycle was detected in the captured dump.",
+        severity: "CRITICAL"
+      }]
+    : [];
+    const visibleAlerts = showAllAlerts
+        ? alerts
+        : alerts.slice(0, 1);
+
+    const remainingAlertCount = Math.max(0, alerts.length - 1);
+   const fmt = n => Number(n).toLocaleString();
+  const duration = ms => ms >= 3600000 ? `${(ms/3600000).toFixed(1)} h` : ms >= 60000 ? `${(ms/60000).toFixed(0)} min` : `${(ms/1000).toFixed(1)} s`;
+  const threadType = t => {const classified = classifyWebThread(t);
+    return [classified.label, classified.kind];
+  };
+  const maxCpu = Math.max(1, ...cpuThreads.map(t => Number(t.cpuTimeMillis)));
+  const severityClass = value => String(value || "INFO").toLowerCase();
+  return (
+    <section className="picture-one-dashboard" aria-label="Thread dump analysis overview">
+      <div className="p1-dashboard-header">
+        <div><span className="p1-eyebrow">THREAD DUMP ANALYSIS</span><h2>{result?.serviceName || "Java Application"} · {result?.nodeName || "Node information unavailable"}</h2></div>
+        {/*<div className="p1-capture-meta">Captured: {result?.capturedAt || "Not available"}<br/>Java version: {result?.javaVersion || "Not available"} · Total Java threads: {fmt(total)}</div>*/}
+      </div>
+
+<div className={`p1-alerts ${alerts.length ? "has-alerts" : "clear"}`}>
+  {alerts.length > 0 ? (
+    visibleAlerts.map((finding, index) => {
+      const severity = String(finding?.severity || "WARNING").toUpperCase();
+      const title = String(finding?.title || "").toLowerCase();
+
+      let displayTitle = finding?.title || "Detected issue";
+      let displayDescription =
+        finding?.description ||
+        finding?.rootCause ||
+        "No explanation available for this finding.";
+
+      if (title.includes("deadlock")) {
+        displayTitle = "Threads are stuck waiting for each other's locks";
+        displayDescription = "A deadlock has been detected between 2 threads.";
+      } else if (title.includes("monitor lock")) {
+        displayTitle = "Multiple threads are blocked and unable to proceed";
+        displayDescription = `${blocked} threads are waiting to acquire monitor locks.`;
+      } else if (title.includes("cpu")) {
+        displayTitle = "Multiple threads have recorded CPU activity";
+        displayDescription = `Cumulative CPU-time data is available for ${cpuThreads.length} threads.`;
+      }
+
+      return (
+        <div
+          className={`p1-alert ${severity.toLowerCase()}`}
+          key={`${finding?.title || "finding"}-${index}`}
+        >
+          <strong>{severity}</strong>
+
+          <div className="p1-alert-content">
+            <b>{displayTitle}</b>
+            <span>{displayDescription}</span>
+          </div>
+
+          {index === 0 && remainingAlertCount > 0 && (
+            <button
+              type="button"
+              className="p1-alert-toggle"
+              onClick={() => setShowAllAlerts(prev => !prev)}
+            >
+              {showAllAlerts
+                ? "Show less ⌃"
+                : `+ ${remainingAlertCount} more alerts ⌄`}
+            </button>
+          )}
+        </div>
+      );
+    })
+  ) : (
+    <div className="p1-alert clear">
+      <strong>INFO</strong>
+      <div>
+        <b>No critical or warning issues detected</b>
+        <span>No supported issue was identified in this dump.</span>
+      </div>
+    </div>
+  )}
+</div>
+
+
+
+      <div className="p1-metrics">
+<article>
+    <label>FREE WEB THREADS</label>
+
+    <strong className={
+        webAvailabilityStatus === "critical"
+            ? "p1-red"
+            : webAvailabilityStatus === "warning"
+                ? "p1-orange"
+                : "p1-green"
+    }>
+        {observedWebThreads > 0
+            ? `${fmt(freeWebThreads)} / ${fmt(observedWebThreads)}`
+            : "N/A"}
+    </strong>
+
+    <small className={
+        webAvailabilityStatus === "critical"
+            ? "p1-status-critical"
+            : webAvailabilityStatus === "warning"
+                ? "p1-status-warning"
+                : "p1-status-healthy"
+    }>
+        {webAvailabilityText}
+    </small>
+
+    <small className="p1-status-muted">
+        {observedWebThreads > 0
+            ? `Out of ${fmt(observedWebThreads)} observed HTTP threads`
+            : "No recognizable HTTP threads found in this dump"}
+    </small>
+</article>
+
+<article className="p1-db-wait-card">
+    <label>WAITING FOR DB CONNECTION</label>
+
+    <strong className={`p1-db-wait-${dbWaitStatus}`}>
+        {fmt(dbWaitingCount)}
+    </strong>
+
+    <small className="p1-db-wait-subtext">
+        {dbPoolMethod}
+    </small>
+</article>
+<article className="p1-cpu-card">
+    <label>RUNAWAY CPU THREADS</label>
+
+    <strong className={`p1-cpu-${cpuStatus}`}>
+        {cpuDataAvailable ? fmt(highCpuThreadCount) : "N/A"}
+    </strong>
+
+    <small className="p1-cpu-subtext">
+        {cpuSubtext}
+    </small>
+</article>
+  <article>
+      <label>DEADLOCKS</label>
+      <strong className={result?.deadlockDetected ? "p1-red" : "p1-green"}>{result?.deadlockDetected == null ? "N/A" : result.deadlockDetected ? "Detected" : "0"}</strong><small>{result?.deadlockDetected ? "Lock cycle reported by analyzer" : "No lock cycle found"}</small></article>
+      </div>
+
+<div className="p1-panels">
+<article className="p1-panel p1-web-groups-panel">
+  <h3>Web threads – what each one is doing</h3>
+
+  {webThreads.length > 0 ? (
+    <>
+      <div className="p1-category-chips">
+        {webGroups.filter(group => group.count > 0).map(group => (
+          <button
+            type="button"
+            key={group.key}
+            className={`p1-category-chip ${group.key}`}
+            style={{ backgroundColor: group.color }}
+            onClick={() => toggleWebGroup(group.key)}
+            aria-expanded={!!expandedWebGroups[group.key]}
+          >
+            {group.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="p1-category-summary">
+        {webGroups.map(group => {
+          const descriptions = {
+            db: "waiting for a DB connection",
+            query: "showing database query activity",
+            api: "using an external API",
+            blocked: "blocked on a lock",
+            free: "free to serve customers",
+            unknown: "not yet classified"
+          };
+
+          return (
+            <div className="p1-category-item" key={group.key}>
+              <button
+                type="button"
+                className="p1-category-summary-button"
+                onClick={() => toggleWebGroup(group.key)}
+                aria-expanded={!!expandedWebGroups[group.key]}
+              >
+                <span
+                  className="p1-category-indicator"
+                  style={{ backgroundColor: group.color }}
+                />
+                <span className="p1-category-description">
+                  {group.count} {descriptions[group.key]}
+                </span>
+                <span className="p1-category-arrow">
+                  {expandedWebGroups[group.key] ? "⌄" : "›"}
+                </span>
+              </button>
+
+              {expandedWebGroups[group.key] && group.count > 0 && (
+                <div className="p1-category-thread-list">
+                  {group.threads.map((thread, index) => (
+                    <button
+                      type="button"
+                      className="p1-category-thread"
+                      key={`${threadLabel(thread)}-${index}`}
+                      onClick={() => setSelectedWebThread(thread)}
+                    >
+                      <span>{threadLabel(thread)}</span>
+                      <small>
+                        {String(thread?.state || "UNKNOWN").replaceAll("_", " ")}
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  ) : (
+    <p className="p1-muted">
+      No recognizable Tomcat HTTP executor threads found in this dump.
+    </p>
+  )}
+
+  {selectedWebThread && (
+    <div
+      className="p1-web-modal-backdrop"
+      onClick={() => setSelectedWebThread(null)}
+    >
+      <div
+        className="p1-web-stack-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Thread stack trace"
+        onClick={event => event.stopPropagation()}
+      >
+        <div className="p1-web-modal-header">
+          <div>
+            <h3>{threadLabel(selectedWebThread)}</h3>
+            <small>
+              {String(selectedWebThread?.state || "UNKNOWN").replaceAll("_", " ")}
+            </small>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedWebThread(null)}
+            aria-label="Close stack trace"
+          >
+            ×
+          </button>
+        </div>
+
+        <pre>{stackOf(selectedWebThread)}</pre>
+      </div>
+    </div>
+  )}
+</article>
+
+        <article className="p1-panel">
+          <h3>Top Threads by Cumulative CPU Time</h3>
+          {cpuThreads.length ? cpuThreads.map((t,i)=><div className="p1-cpu-row" key={`${threadLabel(t)}-${i}`}><div><span>{threadLabel(t)}</span><b>{duration(Number(t.cpuTimeMillis))}</b></div><div className="p1-track"><i style={{width:`${Math.max(2,Number(t.cpuTimeMillis)/maxCpu*100)}%`}}/></div></div>) : <p className="p1-muted">CPU ranking unavailable. A standard thread dump does not reliably provide per-thread CPU time.</p>}
+          <h3 className="p1-state-heading">Thread states ({fmt(total)})</h3>
+          <div className="p1-state-bar">{stateTotal > 0 && <><i className="run" style={{width:`${runnable/stateTotal*100}%`}}/><i className="timed" style={{width:`${timed/stateTotal*100}%`}}/><i className="wait" style={{width:`${waiting/stateTotal*100}%`}}/><i className="block" style={{width:`${blocked/stateTotal*100}%`}}/></>}</div>
+          <div className="p1-state-legend"><span>Runnable {runnable}</span><span>Timed wait {timed}</span><span>Waiting {waiting}</span><span>Blocked {blocked}</span></div>
+        </article>
+        <article className="p1-panel p1-findings">
+          <h3>Findings and fixes</h3>
+
+          {findings.length ? (
+            findings.map((f, i) => (
+              <div className="p1-finding" key={`${f.title}-${i}`}>
+                <span className={`p1-severity ${severityClass(f.severity)}`}>
+                  {f.severity || "INFO"}
+                </span>
+
+                <div className="p1-finding-content">
+                  <b>{f.title || `Finding ${i + 1}`}</b>
+
+                  <small>
+                    {f.sourceLocation || "Source location unavailable"}
+                  </small>
+
+                  <em>
+                    → {f.recommendedFix || "No automated recommendation available."}
+                  </em>
+                </div>
+              </div>
+            ))
+          ) : (
+            <p className="p1-muted">
+              No findings were returned by the current diagnostic engine.
+            </p>
+          )}
+        </article>
+        </div>
+
+      <p className="p1-disclaimer">Metrics unavailable from a single uploaded dump are shown as N/A.
+          Live pool capacity and CPU telemetry require runtime monitoring data.</p>
+    </section>
+  );
+}
+
 function App() {
   const [file, setFile] = useState(null);
 
@@ -237,6 +774,9 @@ function App() {
   const [selectedState, setSelectedState] = useState(null);
   const [selectedThreadGroup, setSelectedThreadGroup] = useState(null);
 const [showAllThreadGroups, setShowAllThreadGroups] = useState(false);
+
+
+
 
 
   async function loadHistory() {
@@ -816,28 +1356,48 @@ function handleHeapGeneratePdf() {
   }
 }
 
-function handleGeneratePdf() {
+function handleGeneratePdf(reportType = "analysis") {
   if (!result) {
     setError("Analyze a thread dump before generating the PDF.");
     return;
   }
 
-  // Print the real rendered dashboard instead of rebuilding its contents in jsPDF.
-  // This preserves the current charts, tables, selected details and stack traces.
   const previousTitle = document.title;
+
+  const printClass =
+    reportType === "summary"
+      ? "print-thread-summary"
+      : "print-thread-analysis";
+
+  document.body.classList.remove(
+    "print-thread-analysis",
+    "print-thread-summary"
+  );
+
+  document.body.classList.add(printClass);
+
   const fileName = file?.name || "thread-dump";
-  document.title = `ThreadViewer-${fileName.replace(/\.[^.]+$/, "")}-report`;
+
+  document.title = `ThreadViewer-${fileName.replace(/\.[^.]+$/, "")}-${reportType}`;
+
   setError("");
 
-  const restoreTitle = () => {
+
+  const restorePrintSettings = () => {
     document.title = previousTitle;
-    window.removeEventListener("afterprint", restoreTitle);
+
+    document.body.classList.remove(
+      "print-thread-analysis",
+      "print-thread-summary"
+    );
+
+    window.removeEventListener("afterprint", restorePrintSettings);
   };
 
-  window.addEventListener("afterprint", restoreTitle);
+  window.addEventListener("afterprint", restorePrintSettings);
+window.setTimeout(() => {
   window.print();
-}
-
+}, 300);}
 
   function renderThread(thread, index) {
     return (
@@ -1079,8 +1639,8 @@ const methodFrequency =
       : "conic-gradient(#E5E7EB 0% 100%)";
 
   return (
-    <div className="app">
-      <header className="site-header">
+<div className="app">
+    <header className="site-header">
         <div className="header-inner">
           <a className="brand" href="#dashboard">
             <span className="brand-mark">TV</span>
@@ -1102,10 +1662,680 @@ const methodFrequency =
             <a href="#deadlocks">Deadlocks</a>
             {!memoryFile && !heapFile && <a href="#history">History</a>}
           </nav>
+
         </div>
       </header>
 
+
+
+
+
       <main className="container" id="dashboard">
+        {result && <PictureOneDashboard result={result} threads={allThreads} />}
+      {result && (() => {
+          const findings = Array.isArray(result?.diagnosticFindings)
+            ? result.diagnosticFindings
+            : [];
+          const textOf = (f) => `${f?.title || ""} ${f?.rootCause || ""} ${f?.evidence || ""} ${f?.affectedComponent || ""}`.toLowerCase();
+
+          // Resolve application source locations only from real stack frames or
+          // explicit file:line references present in this analysis.
+          const sourceLocationsFor = (finding) => {
+            if (!finding) return [];
+            const findingText = `${finding?.title || ""} ${finding?.rootCause || ""} ${finding?.evidence || ""} ${finding?.affectedComponent || ""}`;
+            const frames = [];
+            const addFrames = (value) => {
+              if (!value) return;
+              const framePattern = /\bat\s+([\w.$]+)\(([^():]+\.java):(\d+)\)/g;
+              let match;
+              while ((match = framePattern.exec(String(value))) !== null) {
+                const className = match[1] || "";
+                const fileName = match[2];
+                const lineNumber = match[3];
+                const frameworkFrame = /^(java\.|javax\.|jdk\.|sun\.|com\.sun\.|com\.zaxxer\.|org\.apache\.|org\.springframework\.|org\.hibernate\.|io\.micrometer\.|reactor\.|okhttp3?\.|org\.postgresql\.)/.test(className);
+                if (!frameworkFrame) frames.push(`${fileName}:${lineNumber}`);
+              }
+              const explicitPattern = /\b([A-Za-z_$][\w$.-]*\.java):(\d+)\b/g;
+              while ((match = explicitPattern.exec(String(value))) !== null) {
+                frames.push(`${match[1]}:${match[2]}`);
+              }
+            };
+
+            // First use source references already included in the diagnostic payload.
+            addFrames(findingText);
+
+            // Then inspect only thread stacks named by this finding's evidence.
+            const relevantThreads = (Array.isArray(allThreads) ? allThreads : []).filter((thread) => {
+              const name = getThreadName(thread);
+              return name && name !== "Unnamed thread" && findingText.includes(name);
+            });
+            relevantThreads.forEach((thread) => addFrames(getStackTrace(thread)));
+
+            return [...new Set(frames)].slice(0, 4);
+          };
+
+          // Select the main application failure by diagnostic meaning, not array order.
+          const mainScore = (f) => {
+            const value = textOf(f);
+            if (/deadlock|circular lock/.test(value)) return 1000;
+            if (/database connection|connection pool|hikaripool|concurrentbag|\.getconnection/.test(value)) return 900;
+            if (/monitor lock|lock contention|blocked/.test(value)) return 800;
+            if (/database query|jdbc|preparedstatement/.test(value)) return 700;
+            if (String(f?.severity || "").toUpperCase() === "CRITICAL") return 650;
+            if (/network|external i\/o/.test(value)) return 500;
+            return 100;
+          };
+          // CPU-only observations are not allowed to become the main application failure.
+          const mainCandidates = findings.filter(f => !/cumulative cpu time|collection processing hotspot|potentially expensive regular-expression/.test(String(f?.title || "").toLowerCase()));
+          const mainFinding = [...mainCandidates].sort((a, b) => mainScore(b) - mainScore(a))[0] || null;
+
+          // Show a separate CPU/code investigation only when a code hotspot and
+          // parsed cumulative CPU-time evidence are both present in this analysis.
+          const cpuHotspotFinding = findings.find(f => /collection processing hotspot|potentially expensive regular-expression/.test(String(f?.title || "").toLowerCase())) || null;
+          const cpuFinding = findings.find(f => /cumulative cpu time|cpu-time/.test(String(f?.title || "").toLowerCase())) || null;
+          const showCpuStory = Boolean(cpuHotspotFinding && cpuFinding);
+          const cpuHotspotText = [
+            cpuHotspotFinding?.title,
+            cpuHotspotFinding?.rootCause,
+            cpuHotspotFinding?.evidence,
+            cpuHotspotFinding?.affectedComponent
+          ].filter(Boolean).join(" ");
+
+          const cpuStoryHeading = /regular-expression/i.test(cpuHotspotText)
+            ? "Separate problem: CPU being burned in the background"
+            : /collection processing/i.test(cpuHotspotText)
+              ? "Separate problem: expensive collection processing"
+              : `Separate problem: ${cpuHotspotFinding?.title || "Background processing"}`;
+
+          const cpuStoryIsRegex = /regular-expression|regex/i.test(cpuHotspotText);
+
+          const cpuStoryThreads = allThreads.filter(thread => {
+            const stack = getStackTrace(thread);
+
+            return cpuStoryIsRegex
+              ? /java\.util\.regex|Pattern\.match|Matcher\.match/i.test(stack)
+              : /HashMap|ArrayList|Collectors|java\.util\.stream/i.test(stack);
+          });
+
+          const cpuStoryThreadNames = new Set(
+            cpuStoryThreads.map(getThreadName)
+          );
+
+          const cpuStoryCpuThreads = cpuThreads.filter(thread =>
+            cpuStoryThreadNames.has(
+              thread?.threadName || thread?.name || "Unnamed thread"
+            ) &&
+            Number.isFinite(Number(thread?.cpuTimeMillis))
+          );
+
+          const cpuStoryTotalMillis = cpuStoryCpuThreads.reduce(
+            (total, thread) => total + Number(thread.cpuTimeMillis),
+            0
+          );
+
+          const cpuStoryHours = (cpuStoryTotalMillis / 3600000).toFixed(2);
+
+const cpuStoryRunnableThreads = cpuStoryThreads.filter(
+  thread => String(thread?.state || "").toUpperCase() === "RUNNABLE"
+);
+
+const cpuStoryRunnableCount = cpuStoryRunnableThreads.length;
+
+const cpuStoryHotFrame = cpuStoryThreads
+  .map(thread =>
+    getStackTrace(thread)
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(line =>
+        cpuStoryIsRegex
+          ? /Pattern\$Loop|Matcher\.(match|find)/i.test(line)
+          : /HashMap\.(putVal|getNode)|ArrayList|Collectors|java\.util\.stream/i.test(line)
+      )
+  )
+  .find(Boolean);
+
+const cpuStoryHotFrameLabel = cpuStoryHotFrame
+  ? cpuStoryHotFrame.replace(/^\s*at\s+/, "").replace(/\(.*$/, "").split(".").slice(-2).join(".")
+  : cpuStoryIsRegex ? "Regex matching" : "Collection processing";
+
+const cpuStoryRootTitle = cpuStoryIsRegex
+  ? "Expensive regex in background job"
+  : /HashMap/i.test(cpuHotspotText)
+    ? "HashMap processing hotspot"
+    : "Expensive collection processing";
+
+const cpuStoryRootDescription = cpuStoryIsRegex
+  ? "Regex matching on long input can consume CPU in the background."
+  : "Collection processing keeps background threads busy and consumes CPU.";
+
+const cpuStoryImpactTitle = cpuStoryCpuThreads.length > 0
+  ? `~${cpuStoryHours} hours of CPU time`
+  : "CPU time unavailable";
+
+
+
+
+
+
+         const storyDbWaitingThreads = allThreads.filter(thread =>
+           /HikariPool.*getConnection|DataSource.*getConnection|ConcurrentBag.*borrow|ConnectionPool.*borrowConnection|BasicDataSource.*getConnection/i
+             .test(getStackTrace(thread))
+         );
+
+         const storyWebThreads = allThreads.filter(thread =>
+           /(?:http|https|ajp)-(?:nio|bio|apr)-.*-exec-/i.test(getThreadName(thread))
+         );
+
+         const storyWebDbWaitingCount = storyWebThreads.filter(thread =>
+           /HikariPool.*getConnection|DataSource.*getConnection|ConcurrentBag.*borrow|ConnectionPool.*borrowConnection|BasicDataSource.*getConnection/i
+             .test(getStackTrace(thread))
+         ).length;
+
+         const storyDbWaitingCount = storyDbWaitingThreads.length;
+
+         const storyPoolMethod = storyDbWaitingThreads.some(thread =>
+           /HikariPool.*getConnection/i.test(getStackTrace(thread))
+         )
+           ? "HikariPool.getConnection"
+           : storyDbWaitingCount > 0
+             ? "DataSource.getConnection"
+             : "No DB connection wait found";
+
+         const storyFreeWebCount = Math.max(
+           0,
+           storyWebThreads.length - storyWebDbWaitingCount
+         );
+
+          const impactFor = (f) => {
+            const value = textOf(f);
+            if (/deadlock|circular lock/.test(value)) return "Threads in the detected lock cycle cannot make progress until the lock dependency is resolved.";
+            if (/database connection|connection pool|hikaripool|concurrentbag|\.getconnection/.test(value)) return "Requests represented by these stacks are waiting to acquire JDBC connections; request latency can increase.";
+            if (/blocked|monitor lock|lock contention/.test(value)) return "Threads are waiting to enter a Java monitor; affected request progress depends on the lock owner.";
+            if (/database query|jdbc|preparedstatement/.test(value)) return "JDBC execution is present in this snapshot; query duration and user impact need database-side timing evidence.";
+            return "The captured stack identifies this issue, but the dump alone does not quantify user impact.";
+          };
+
+const matchingThreadsFor = (finding) => {
+  const evidenceText = String(finding?.evidence || "");
+  const value = textOf(finding);
+
+  const namedThreads = allThreads.filter(thread => {
+    const name = getThreadName(thread);
+    return name && name !== "Unnamed thread" && evidenceText.includes(name);
+  });
+
+  if (namedThreads.length) return namedThreads;
+
+  let pattern = null;
+
+  if (/database connection|connection pool|hikaripool/.test(value)) {
+    pattern = /HikariPool.*getConnection|DataSource.*getConnection|ConcurrentBag.*borrow/i;
+  } else if (/deadlock/.test(value)) {
+    const names = result?.deadlockedThreads || [];
+    return allThreads.filter(thread => names.includes(getThreadName(thread)));
+  } else if (/blocked|lock contention/.test(value)) {
+    return allThreads.filter(thread =>
+      String(thread?.state || "").toUpperCase() === "BLOCKED"
+    );
+  } else if (/logging/.test(value)) {
+    pattern = /log4j|logback|writerappender|callappenders/i;
+  } else if (/regular-expression|regex/.test(value)) {
+    pattern = /Pattern\$|Matcher\.match|java\.util\.regex/i;
+  } else if (/network|external i\/o/.test(value)) {
+    pattern = /SocketInputStream|HttpClient|RestTemplate|okhttp/i;
+  } else if (/collection processing/.test(value)) {
+    pattern = /HashMap|ArrayList|HashSet|ConcurrentHashMap|\.merge\(/i;
+  } else if (/database query|jdbc/.test(value)) {
+    pattern = /PreparedStatement|executeQuery|executeUpdate|QueryExecutor/i;
+  }
+
+
+  return pattern
+    ? allThreads.filter(thread => pattern.test(getStackTrace(thread)))
+    : [];
+};
+
+const sourceDetailsFor = (finding, relatedThreads) => {
+  const sources = [
+    finding?.sourceLocation || "",
+    ...relatedThreads.map(getStackTrace)
+  ];
+
+  const frameworkFrame = /^(java\.|javax\.|jdk\.|sun\.|com\.sun\.|com\.zaxxer\.|org\.apache\.|org\.springframework\.|org\.hibernate\.)/;
+
+  for (const source of sources) {
+    const framePattern =
+      /(?:at\s+)?([\w.$]+)\(([^():]+\.java):(\d+)\)/g;
+
+    let match;
+
+    while ((match = framePattern.exec(String(source))) !== null) {
+      const qualifiedMethod = match[1];
+
+      if (frameworkFrame.test(qualifiedMethod)) continue;
+
+      const parts = qualifiedMethod.split(".");
+      const method = parts.pop();
+      const className = parts.pop();
+
+      return {
+        method: className && method
+          ? `${className}.${method}`
+          : qualifiedMethod,
+        line: match[3]
+      };
+    }
+  }
+
+  const value = textOf(finding);
+
+  return {
+    method: /database connection|connection pool|hikaripool/.test(value)
+      ? "HikariCP configuration"
+      : finding?.affectedComponent || "Application component",
+    line: null
+  };
+};
+
+const formatCpuDuration = (milliseconds) => {
+  if (!milliseconds || milliseconds <= 0) return null;
+
+  const minutes = milliseconds / 60000;
+
+  return minutes >= 60
+    ? `${(minutes / 60).toFixed(1)} hours`
+    : `${minutes.toFixed(0)} minutes`;
+};
+
+const evidenceSummaryFor = (finding, relatedThreads) => {
+  const value = textOf(finding);
+  const count = relatedThreads.length;
+
+  if (/deadlock/.test(value)) {
+    return `Confirmed deadlock cycle involving ${count || "detected"} thread(s).`;
+  }
+
+  if (/database connection|connection pool|hikaripool/.test(value)) {
+return `${count} ${
+  count === 1 ? "thread is" : "threads are"
+} waiting for a HikariCP database connection.`;
+  }
+
+  if (/blocked|lock contention/.test(value)) {
+return `${count} ${
+  count === 1 ? "thread is" : "threads are"
+} in BLOCKED state waiting for a monitor.`;  }
+
+  if (/logging/.test(value)) {
+    return `${count} threads blocked in logging framework code.`;
+  }
+
+  if (/regular-expression|regex/.test(value)) {
+    return `${count} ${
+      count === 1 ? "thread was" : "threads were"
+    } observed in Java regex matching.`;
+  }
+
+  if (/network|external i\/o/.test(value)) {
+    return `${count} threads observed in socket or HTTP client calls.`;
+  }
+
+  if (/collection processing/.test(value)) {
+    const runnable = relatedThreads.filter(thread =>
+      String(thread?.state || "").toUpperCase() === "RUNNABLE"
+    );
+
+    const cpuTotal = relatedThreads.reduce(
+      (total, thread) => total + Number(thread?.cpuTimeMillis || 0),
+      0
+    );
+
+    const duration = formatCpuDuration(cpuTotal);
+
+    return `${runnable.length} RUNNABLE threads in Java collection processing${duration ? `; cumulative CPU ${duration}` : ""}.`;
+  }
+
+  if (/database query|jdbc/.test(value)) {
+    return `${count} threads observed in JDBC query execution.`;
+  }
+
+  if (/cumulative cpu time|cpu-time/.test(value)) {
+    return "Cumulative CPU counters are present; repeated samples are needed to establish CPU growth.";
+  }
+
+  return finding?.rootCause || "Issue observed in captured thread stacks.";
+};
+
+const verificationFor = (finding) => {
+  const value = textOf(finding);
+
+  if (/deadlock/.test(value))
+    return "No deadlock cycle in the next thread dump.";
+
+  if (/database connection|connection pool|hikaripool/.test(value))
+    return "No threads waiting in getConnection.";
+
+  if (/blocked|lock contention/.test(value))
+    return "No sustained BLOCKED threads on the same monitor.";
+
+  if (/logging/.test(value))
+    return "No BLOCKED threads in logging framework.";
+
+  if (/regex|regular-expression/.test(value))
+    return "Validation completes without sustained regex matching.";
+
+  if (/network|external i\/o/.test(value))
+    return "External calls complete within configured timeouts.";
+
+  if (/collection processing/.test(value))
+return "Job completes successfully, and CPU-time increases more slowly across repeated samples.";
+  if (/database query|jdbc/.test(value))
+    return "Slow-query logs and query plans show improvement.";
+
+  return "Capture another dump and check whether the same stack remains.";
+};
+
+const compactText = (value, maxLength = 155) => {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+
+  if (text.length <= maxLength) return text;
+
+  return `${text.slice(0, maxLength).replace(/\s+\S*$/, "")}…`;
+};
+
+const cpuAggregateFinding = findings.find(f =>
+  /cumulative cpu time|cpu-time/.test(String(f?.title || "").toLowerCase())
+);
+
+const hasCpuHotspot = Boolean(cpuHotspotFinding);
+
+const rowFindings = findings.filter(f => {
+  const title = String(f?.title || "").toLowerCase();
+
+  // Avoid a duplicate CPU counter row when a specific CPU hotspot exists.
+  return !(hasCpuHotspot &&
+    /cumulative cpu time|cpu-time/.test(title));
+});
+
+const rows = rowFindings
+  .map((finding, originalIndex) => {
+    const relatedThreads = matchingThreadsFor(finding);
+    const source = sourceDetailsFor(finding, relatedThreads);
+
+    const priority =
+      String(finding?.severity || "").toUpperCase() === "CRITICAL"
+        ? "CRITICAL"
+        : "WARNING";
+
+    return {
+      finding,
+      originalIndex,
+      priority,
+      where: source.method,
+      line: source.line,
+      evidence: compactText(
+        evidenceSummaryFor(finding, relatedThreads)
+      ),
+      change: compactText(
+        finding?.recommendedFix || "Review the identified application component."
+      ),
+      verify: compactText(verificationFor(finding))
+    };
+  })
+  .sort((a, b) => {
+    const priorityOrder = { CRITICAL: 0, WARNING: 1 };
+
+    return (
+      priorityOrder[a.priority] - priorityOrder[b.priority] ||
+      a.originalIndex - b.originalIndex
+    );
+  });
+
+const fixOrderText = rows.length
+  ? rows.map((row, index) => `${index + 1}. ${row.finding.title}`).join("; ")
+  : "No evidence-backed fixes identified in this dump.";
+
+          const mainEvidenceLabel = mainFinding?.status || "OBSERVED";
+          const mainSourceLocations = sourceLocationsFor(mainFinding);
+const cpuSourceLocations = [
+  ...new Set(
+    cpuStoryThreads.flatMap((thread) => {
+      const stack = getStackTrace(thread);
+      const framePattern =
+        /\bat\s+([\w.$]+)\(([^():]+\.java):(\d+)\)/g;
+
+      const locations = [];
+      let match;
+
+      while ((match = framePattern.exec(stack)) !== null) {
+        const className = match[1];
+        const fileName = match[2];
+        const lineNumber = match[3];
+
+        const frameworkFrame =
+          /^(java\.|javax\.|jdk\.|sun\.|com\.sun\.|com\.zaxxer\.|org\.apache\.|org\.springframework\.|org\.hibernate\.|io\.micrometer\.|reactor\.|okhttp3?\.|org\.postgresql\.)/.test(className);
+
+        if (!frameworkFrame) {
+          locations.push(`${fileName}:${lineNumber}`);
+        }
+      }
+
+      return locations;
+    })
+  )
+].slice(0, 4);          const sourceLabel = (locations) => {
+            if (!locations || locations.length === 0) {
+              return "Line number not available";
+            }
+
+            const primaryLocation = locations[0];
+            const lineMatch = primaryLocation.match(/:(\d+)$/);
+
+            return lineMatch
+              ? `Line ${lineMatch[1]}`
+              : "Line number not available";
+          };
+          const cpuEvidence = showCpuStory
+            ? `${cpuHotspotFinding.evidence || "Code-hotspot frames observed"}. Cumulative CPU-time data: ${cpuFinding.evidence || "reported by parser"}.`
+            : "";
+
+          return (
+            <section className="developer-view developer-reference-view" id="developer-diagnostics">
+              <div className="developer-view-heading">
+                <div>
+                  <p className="developer-eyebrow">THREAD DUMP ANALYSIS · DEVELOPER VIEW</p>
+                  <h1>What broke, where, and what to change</h1>
+                </div>
+                <span className="developer-status">Analysis loaded</span>
+              </div>
+
+              <section className="developer-story-section">
+                <h2><span>1</span> Why the app stopped responding (read left to right)</h2>
+                {mainFinding ? (
+                  <div className="developer-story-panel">
+                  <div className="diagnostic-flow-row story-four-cards">
+                    <article className="diagnostic-flow-card root">
+                      <span className="diagnostic-flow-label">ROOT CAUSE</span>
+                      <strong>{mainFinding.title || "Primary issue identified"}</strong>
+               <p>
+  {storyDbWaitingCount > 0
+    ? "Web requests are waiting while database connections remain occupied."
+    : "The uploaded dump identifies this issue in the application."}
+</p>                      <small className="story-code">{mainSourceLocations[0] || "Source location unavailable"}</small>
+                    </article>
+
+                    <span className="diagnostic-flow-connector">→</span>
+
+                    <article className="diagnostic-flow-card evidence">
+                     <strong>Requests wait for DB connections</strong>
+                     <p>
+                       {storyDbWaitingCount > 0
+                         ? `${storyDbWaitingCount} threads are waiting for a database connection.`
+                         : "No database connection waits found in this dump."}
+                     </p>
+                      <small className="story-code">{storyPoolMethod}</small>
+                    </article>
+
+                    <span className="diagnostic-flow-connector">→</span>
+
+                    <article className="diagnostic-flow-card change">
+                      <strong>Web threads queue up</strong>
+<p>
+  {storyWebDbWaitingCount > 0
+    ? `${storyWebDbWaitingCount} of ${storyWebThreads.length} observed web threads are waiting for a database connection.`
+    : "No observed web threads are waiting for a database connection."}
+</p>                      <small className="story-code">HTTP worker threads</small>
+                    </article>
+
+                    <span className="diagnostic-flow-connector">→</span>
+
+                    <article className="diagnostic-flow-card impact">
+                      <span className="diagnostic-flow-label">WHAT USERS SEE</span>
+                      <strong>Pages may hang or time out</strong>
+
+<p>
+  {storyWebThreads.length === 0
+    ? "No web threads were detected in this dump."
+    : storyWebDbWaitingCount === storyWebThreads.length
+      ? `All ${storyWebThreads.length} observed web threads are waiting for DB connections. New requests may queue or time out.`
+      : storyWebDbWaitingCount > 0
+        ? `${storyWebDbWaitingCount} of ${storyWebThreads.length} web threads are waiting for DB connections. Other observed threads are available to process requests.`
+        : `All ${storyWebThreads.length} observed web threads are free from DB connection waits in this dump.`
+  }
+</p>
+
+</article>
+</div>                  <div className="developer-look-closer">
+                    <strong>Look closer:</strong>
+                    Check Hikari configuration:
+                    <code>maximumPoolSize</code>
+                    and
+                    <code>leakDetectionThreshold</code>
+                    to investigate connection pressure.
+                  </div>
+
+                  </div>
+                ) : (
+                  <div className="developer-panel"><p className="developer-empty">No supported primary application failure was identified in this dump.</p></div>
+                )}
+              </section>
+
+{showCpuStory && (
+  <section className="developer-story-section">
+    <h2>
+      <span>2</span> {cpuStoryHeading}
+    </h2>
+
+    <div className="developer-story-panel">
+      <div className="diagnostic-flow-row cpu-flow-row">
+
+        {/* CARD 1: ROOT CAUSE */}
+        <article className="diagnostic-flow-card root">
+
+          <span className="diagnostic-flow-label">
+            ROOT CAUSE
+          </span>
+
+          <strong>
+            {cpuStoryRootTitle}
+          </strong>
+
+          <p>
+            {cpuStoryRootDescription}
+          </p>
+
+          <small className="story-code">
+            {cpuSourceLocations[0] || "Source location unavailable"}
+          </small>
+
+        </article>
+
+        <span className="diagnostic-flow-connector">→</span>
+
+        {/* CARD 2: THREAD EVIDENCE */}
+        <article className="diagnostic-flow-card evidence">
+
+          <strong>
+            {cpuStoryRunnableCount > 1
+              ? "Threads stay RUNNABLE"
+              : "Thread stays RUNNABLE"}
+          </strong>
+
+          <p>
+            {cpuStoryRunnableCount > 0
+              ? `${cpuStoryRunnableCount} candidate thread(s) stay active in hotspot processing and consume CPU.`
+              : `${cpuStoryThreads.length} candidate thread(s) contain the hotspot stack.`}
+          </p>
+
+          <small className="story-code">
+            {cpuStoryHotFrameLabel}
+          </small>
+
+        </article>
+
+        <span className="diagnostic-flow-connector">→</span>
+
+        {/* CARD 3: IMPACT */}
+        <article className="diagnostic-flow-card change">
+
+          <span className="diagnostic-flow-label">
+            IMPACT
+          </span>
+
+          <strong>
+            {cpuStoryImpactTitle}
+          </strong>
+
+          <p>
+            Consumes CPU needed by active web requests and can delay background jobs.
+          </p>
+
+        </article>
+
+      </div>
+    </div>
+  </section>
+)}
+
+
+              <section className="developer-story-section developer-actions-section">
+                <h2><span>{showCpuStory ? "3" : "2"}</span> Developer to-do list (priority order)</h2>
+                {rows.length > 0 ? (
+                  <div className="developer-todo-panel">
+                    <div className="developer-todo-table-wrap">
+                      <table className="developer-todo-table">
+                        <thead><tr><th>#</th><th>Priority</th><th>Where to look / source location</th><th>Evidence in the dump</th><th>Change to make</th><th>How to confirm it is fixed</th></tr></thead>
+                        <tbody>
+                          {rows.map((row, index) => (
+                            <tr key={`${row.finding.title || "action"}-${index}`}>
+                              <td>{index + 1}</td>
+                              <td><span className={`todo-priority ${String(row.priority).toLowerCase()}`}>{row.priority}</span></td>
+                              <td>
+                                <strong>{row.where}</strong>
+                                <small className="developer-table-source">Source: {sourceLabel(sourceLocationsFor(row.finding))}</small>
+                              </td>
+                              <td>{row.evidence}</td>
+                              <td>{row.change}</td>
+                              <td>{row.verify}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="developer-panel"><p className="developer-empty">No evidence-backed action can be recommended from the current analysis.</p></div>
+                )}
+              </section>
+
+              <div className="developer-proof-notes">
+                <p><strong>Fix order:</strong> Address the primary application failure first{showCpuStory ? "; then profile and validate the separate CPU/code hotspot." : "; do not change unrelated components without supporting evidence."}</p>
+                <p><strong>To prove it:</strong> Capture at least two or three thread dumps several seconds apart after the change. Compare the same thread stacks and CPU-time deltas, and correlate with runtime metrics where available.</p>
+              </div>
+            </section>
+          );
+        })()}
+
         <section className="page-heading">
           <div>
             <p className="eyebrow">JAVA PERFORMANCE ANALYSIS</p>
@@ -1362,7 +2592,10 @@ const methodFrequency =
 )}
 
         {result && (
-          <section className="analysis-report">
+          <section
+            className="analysis-report"
+            id="thread-detail-report"
+          >
             <div className="report-heading">
               <div>
                 <h2>Thread Dump Analysis Report</h2>
@@ -1376,9 +2609,17 @@ const methodFrequency =
                 <button
                   type="button"
                   className="primary-button"
-                  onClick={handleGeneratePdf}
+                  onClick={() => handleGeneratePdf("analysis")}
                 >
-                  Print / Save PDF
+                  Download Thread Dump Analysis PDF
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleGeneratePdf("summary")}
+                >
+                  Download Thread Count Summary PDF
                 </button>
               </div>
             </div>

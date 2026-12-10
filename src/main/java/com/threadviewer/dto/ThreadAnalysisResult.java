@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.List;
 
 public class ThreadAnalysisResult {
 
@@ -32,6 +33,8 @@ public class ThreadAnalysisResult {
 
     // Most frequently observed methods
     private Map<String, Integer> methodFrequency = new LinkedHashMap<>();
+
+    private List<DiagnosticFinding> diagnosticFindings;
 
     public ThreadAnalysisResult() {
     }
@@ -69,6 +72,14 @@ public class ThreadAnalysisResult {
         this.deadlockDetected = deadlockDetected;
         this.deadlockedThreads = deadlockedThreads;
         this.threadStateCounts = threadStateCounts;
+    }
+
+    public List<DiagnosticFinding> getDiagnosticFindings() {
+        return diagnosticFindings;
+    }
+
+    public void setDiagnosticFindings(List<DiagnosticFinding> diagnosticFindings) {
+        this.diagnosticFindings = diagnosticFindings;
     }
 
     public int getTotalThreads() {

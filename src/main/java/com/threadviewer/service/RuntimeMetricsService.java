@@ -1,107 +1,64 @@
 package com.threadviewer.service;
 
-import io.micrometer.core.instrument.MeterRegistry;
-import org.springframework.stereotype.Service;
+
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.Measurement;
 import com.threadviewer.dto.RuntimeMetricsResponse;
-import com.threadviewer.dto.MetricReading;
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Measurement;
+import org.springframework.stereotype.Service;
+
+
 
 @Service
 public class RuntimeMetricsService {
-
     private final MeterRegistry meterRegistry;
 
     public RuntimeMetricsService(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
     }
 
-    public MetricReading getMetricReading(String metricName) {
+    // Missing or unreadable meters stay null so the API/UI can display N/A, never a misleading zero.
+    private Double read(String metricName) {
 
-        return meterRegistry.getMeters().stream()
-                .filter(meter -> meter.getId().getName().equals(metricName))
-                .findFirst()
-                .map(meter -> {
-                    double value = meter.measure().iterator().next().getValue();
+        for (Meter meter : meterRegistry.getMeters()) {
 
-                    return new MetricReading(value, true, "AVAILABLE");
-                })
-                .orElseGet(() ->
-                        new MetricReading(0.0, false, "UNAVAILABLE")
-                );
-    }
-    public double getTomcatBusyThreads() {
-        return getMetricValue("tomcat.threads.busy");
-    }
+            if (!metricName.equals(meter.getId().getName())) {
+                continue;
+            }
 
-    public double getTomcatCurrentThreads() {
-        return getMetricValue("tomcat.threads.current");
-    }
+            for (Measurement measurement : meter.measure()) {
 
-    public double getTomcatMaxThreads() {
-        return getMetricValue("tomcat.threads.config.max");
-    }
+                double value = measurement.getValue();
 
-    public double getTomcatFreeThreads() {
-        return getTomcatCurrentThreads() - getTomcatBusyThreads();
-    }
-    // JVM Metrics
-    public double getLiveJvmThreads() {
-        return getMetricValue("jvm.threads.live");
-    }
+                if (Double.isFinite(value)) {
+                    return value;
+                }
+            }
+        }
 
-    public double getPeakJvmThreads() {
-        return getMetricValue("jvm.threads.peak");
-    }
-
-    // CPU Metrics
-    public double getProcessCpuUsage() {
-        return getMetricValue("process.cpu.usage") * 100;
-    }
-
-    public double getSystemCpuUsage() {
-        return getMetricValue("system.cpu.usage") * 100;
-    }
-
-    // Database Connection Metrics
-    public double getActiveDbConnections() {
-        return getMetricValue("hikaricp.connections.active");
-    }
-
-    public double getIdleDbConnections() {
-        return getMetricValue("hikaricp.connections.idle");
-    }
-
-    public double getPendingDbConnections() {
-        return getMetricValue("hikaricp.connections.pending");
-    }
-
-    public double getMaxDbConnections() {
-        return getMetricValue("hikaricp.connections.max");
+        return null;
     }
 
     public RuntimeMetricsResponse getRuntimeMetrics() {
-
         RuntimeMetricsResponse response = new RuntimeMetricsResponse();
-
-        response.setTomcatBusyThreads(getTomcatBusyThreads());
-        response.setTomcatCurrentThreads(getTomcatCurrentThreads());
-        response.setTomcatMaxThreads(getTomcatMaxThreads());
-        response.setTomcatFreeThreads(getTomcatFreeThreads());
-
-        response.setLiveJvmThreads(getLiveJvmThreads());
-        response.setPeakJvmThreads(getPeakJvmThreads());
-
-        response.setProcessCpuUsage(getProcessCpuUsage());
-        response.setSystemCpuUsage(getSystemCpuUsage());
-
-        response.setActiveDbConnections(getActiveDbConnections());
-        response.setIdleDbConnections(getIdleDbConnections());
-        response.setPendingDbConnections(getPendingDbConnections());
-        response.setMaxDbConnections(getMaxDbConnections());
-
+        Double busy = read("tomcat.threads.busy");
+        Double current = read("tomcat.threads.current");
+        response.setTomcatBusyThreads(busy);
+        response.setTomcatCurrentThreads(current);
+        response.setTomcatMaxThreads(read("tomcat.threads.config.max"));
+        response.setTomcatFreeThreads(busy == null || current == null ? null : Math.max(0, current - busy));
+        response.setLiveJvmThreads(read("jvm.threads.live"));
+        response.setPeakJvmThreads(read("jvm.threads.peak"));
+        Double processCpu = read("process.cpu.usage");
+        Double systemCpu = read("system.cpu.usage");
+        response.setProcessCpuUsage(processCpu == null ? null : processCpu * 100.0);
+        response.setSystemCpuUsage(systemCpu == null ? null : systemCpu * 100.0);
+        response.setActiveDbConnections(read("hikaricp.connections.active"));
+        response.setIdleDbConnections(read("hikaricp.connections.idle"));
+        response.setPendingDbConnections(read("hikaricp.connections.pending"));
+        response.setMaxDbConnections(read("hikaricp.connections.max"));
         return response;
-    }
-    public double getMetricValue(String metricName) {
-
-        return getMetricReading(metricName).getValue();
     }
 }

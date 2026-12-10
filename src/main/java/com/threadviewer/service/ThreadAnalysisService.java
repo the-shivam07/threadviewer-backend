@@ -1,6 +1,7 @@
 package com.threadviewer.service;
 
 import com.threadviewer.analysis.DeadlockDetector;
+import com.threadviewer.analysis.DiagnosticEngine;
 import com.threadviewer.dto.ThreadAnalysisResult;
 import com.threadviewer.dto.ThreadDumpData;
 import com.threadviewer.dto.ThreadGroupSummary;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
+import com.threadviewer.analysis.DiagnosticEngine;
 
 @Service
 public class ThreadAnalysisService {
@@ -28,20 +30,24 @@ public class ThreadAnalysisService {
     private final ThreadDumpParser parser;
     private final DeadlockDetector deadlockDetector;
     private final AnalysisResultRepository analysisResultRepository;
+    private final DiagnosticEngine diagnosticEngine;
 
     public ThreadAnalysisService(ThreadDumpParser parser) {
-        this(parser, null);
+        this(parser, null, new DiagnosticEngine());
     }
 
     @Autowired
     public ThreadAnalysisService(
             ThreadDumpParser parser,
-            AnalysisResultRepository analysisResultRepository) {
+            AnalysisResultRepository analysisResultRepository,
+            DiagnosticEngine diagnosticEngine) {
 
         this.parser = parser;
         this.deadlockDetector = new DeadlockDetector();
         this.analysisResultRepository = analysisResultRepository;
+        this.diagnosticEngine = diagnosticEngine;
     }
+
 
     public ThreadAnalysisResult analyze(ThreadDumpData dump) {
 
@@ -97,7 +103,6 @@ public class ThreadAnalysisService {
                 .toList();
 
         // Identify GC-related threads separately.
-        // Threads with available CPU time appear first, in descending order.
         List<ThreadInfo> gcConsumingThreads = threads.stream()
                 .filter(this::isGcThread)
                 .sorted(Comparator.comparing(
@@ -155,6 +160,7 @@ public class ThreadAnalysisService {
 
         boolean deadlockDetected = !detectedCycles.isEmpty();
 
+
         // Convert internal IDs to readable thread names.
         List<String> deadlockedThreads = detectedCycles.stream()
                 .flatMap(List::stream)
@@ -195,10 +201,16 @@ public class ThreadAnalysisService {
         // Include most frequently observed stack methods in the response.
         result.setMethodFrequency(methodFrequency);
 
+        // Generate evidence-based diagnostic findings.
+        result.setDiagnosticFindings(
+                diagnosticEngine.analyzeThreadDump(result)
+        );
+
         saveAnalysis(result);
 
         return result;
     }
+
 
     // Counts method appearances across captured stack traces.
     // This is a stack-snapshot frequency, not an actual execution count.

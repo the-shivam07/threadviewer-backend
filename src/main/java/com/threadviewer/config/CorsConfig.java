@@ -19,6 +19,8 @@ public class CorsConfig {
                                 "http://localhost:5173",
                                 "http://localhost:7391",
                                 "http://127.0.0.1:7391",
+                                "http://localhost:7500",
+                                "http://127.0.0.1:7500",
                                 "https://threadviewer-backend.vercel.app"
                         )
                         .allowedMethods(
