@@ -1,3 +1,4 @@
+
 package com.threadviewer.service;
 
 import com.threadviewer.analysis.DeadlockDetector;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -22,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
-import com.threadviewer.analysis.DiagnosticEngine;
 
 @Service
 public class ThreadAnalysisService {
@@ -48,18 +49,19 @@ public class ThreadAnalysisService {
         this.diagnosticEngine = diagnosticEngine;
     }
 
-
     public ThreadAnalysisResult analyze(ThreadDumpData dump) {
 
-        List<ThreadInfo> threads = dump.getThreads();
+        List<ThreadInfo> threads = dump.getThreads() == null
+                ? new ArrayList<>()
+                : dump.getThreads();
 
-        // Calculate method frequency from captured stack traces.
         Map<String, Integer> methodFrequency =
                 calculateMethodFrequency(threads);
 
         Map<String, Integer> threadStateCounts = threads.stream()
                 .collect(Collectors.groupingBy(
                         thread -> normalizeState(thread.getState()),
+                        LinkedHashMap::new,
                         Collectors.summingInt(thread -> 1)
                 ));
 
@@ -82,27 +84,24 @@ public class ThreadAnalysisService {
 
         List<ThreadInfo> blocked = threads.stream()
                 .filter(thread ->
-                        "BLOCKED".equals(
-                                normalizeState(thread.getState())))
+                        "BLOCKED".equals(normalizeState(thread.getState())))
                 .toList();
 
         List<ThreadInfo> waiting = threads.stream()
                 .filter(thread ->
-                        "WAITING".equals(
-                                normalizeState(thread.getState())))
+                        "WAITING".equals(normalizeState(thread.getState())))
                 .toList();
 
-        // Identify the top 10 threads by recorded CPU time.
+        // Top 10 CPU threads for display.
         List<ThreadInfo> cpuConsumingThreads = threads.stream()
                 .filter(thread -> thread.getCpuTimeMillis() != null)
                 .sorted(Comparator.comparingDouble(
-                        (ThreadInfo thread) ->
-                                thread.getCpuTimeMillis()
+                        (ThreadInfo thread) -> thread.getCpuTimeMillis()
                 ).reversed())
                 .limit(10)
                 .toList();
 
-        // Identify GC-related threads separately.
+        // Top 10 GC threads for display.
         List<ThreadInfo> gcConsumingThreads = threads.stream()
                 .filter(this::isGcThread)
                 .sorted(Comparator.comparing(
@@ -115,29 +114,25 @@ public class ThreadAnalysisService {
         List<ThreadGroupSummary> groupSummaries =
                 buildThreadGroupSummaries(threads);
 
-        // Create unique internal thread identifiers.
-        Map<String, String> threadNamesByKey = new HashMap<>();
-        Map<String, String> lockOwners = new HashMap<>();
-        Map<String, String> threadWaitingLocks = new HashMap<>();
+        Map<String, String> threadNamesByKey = new LinkedHashMap<>();
+        Map<String, String> lockOwners = new LinkedHashMap<>();
+        Map<String, String> threadWaitingLocks = new LinkedHashMap<>();
+        Map<String, ThreadInfo> threadsByKey = new LinkedHashMap<>();
 
         for (int i = 0; i < threads.size(); i++) {
 
             ThreadInfo thread = threads.get(i);
-            String threadKey;
-
-            if (thread.getId() > 0) {
-                threadKey = "java:" + thread.getId();
-            } else if (thread.getNativeThreadId() != null
-                    && !thread.getNativeThreadId().isBlank()) {
-                threadKey = "native:" + thread.getNativeThreadId();
-            } else {
-                threadKey = "thread:" + i;
-            }
+            String threadKey = createThreadKey(thread, i);
 
             threadNamesByKey.put(threadKey, thread.getName());
+            threadsByKey.put(threadKey, thread);
 
-            for (String lock : thread.getOwnedLocks()) {
-                lockOwners.put(lock, threadKey);
+            if (thread.getOwnedLocks() != null) {
+                for (String lock : thread.getOwnedLocks()) {
+                    if (lock != null && !lock.isBlank()) {
+                        lockOwners.put(lock, threadKey);
+                    }
+                }
             }
 
             String waitingLock = thread.getWaitingForLock();
@@ -147,21 +142,17 @@ public class ThreadAnalysisService {
             }
         }
 
-        // Build the thread waiting graph.
         Map<String, String> waitingFor =
                 deadlockDetector.buildWaitingGraph(
                         lockOwners,
                         threadWaitingLocks
                 );
 
-        // Detect deadlock cycles.
         List<List<String>> detectedCycles =
                 deadlockDetector.findDeadlockCycles(waitingFor);
 
         boolean deadlockDetected = !detectedCycles.isEmpty();
 
-
-        // Convert internal IDs to readable thread names.
         List<String> deadlockedThreads = detectedCycles.stream()
                 .flatMap(List::stream)
                 .map(threadNamesByKey::get)
@@ -192,16 +183,17 @@ public class ThreadAnalysisService {
         result.setAllThreads(threads);
         result.setDeadlockCycles(readableDeadlockCycles);
 
-        // Include CPU and GC thread lists in the response.
         result.setCpuConsumingThreads(cpuConsumingThreads);
         result.setGcConsumingThreads(gcConsumingThreads);
-
         result.setUnknownDaemonThreads(unknownDaemon);
-
-        // Include most frequently observed stack methods in the response.
         result.setMethodFrequency(methodFrequency);
 
-        // Generate evidence-based diagnostic findings.
+        // Pass dump timestamp and lock correlation data to diagnostics.
+        result.setDumpTimestamp(dump.getTimestamp());
+        result.setLockOwners(lockOwners);
+        result.setThreadWaitingLocks(threadWaitingLocks);
+        result.setThreadsByKey(threadsByKey);
+
         result.setDiagnosticFindings(
                 diagnosticEngine.analyzeThreadDump(result)
         );
@@ -211,15 +203,27 @@ public class ThreadAnalysisService {
         return result;
     }
 
+    private String createThreadKey(ThreadInfo thread, int index) {
 
-    // Counts method appearances across captured stack traces.
-    // This is a stack-snapshot frequency, not an actual execution count.
+        if (thread.getId() > 0) {
+            return "java:" + thread.getId();
+        }
+
+        if (thread.getNativeThreadId() != null
+                && !thread.getNativeThreadId().isBlank()) {
+            return "native:" + thread.getNativeThreadId();
+        }
+
+        return "thread:" + index;
+    }
+
     private Map<String, Integer> calculateMethodFrequency(
             List<ThreadInfo> threads) {
 
         Map<String, Integer> methodFrequency = new HashMap<>();
 
         for (ThreadInfo thread : threads) {
+
             String stackTrace = thread.getStackTrace();
 
             if (stackTrace == null || stackTrace.isBlank()) {
@@ -227,6 +231,7 @@ public class ThreadAnalysisService {
             }
 
             for (String line : stackTrace.split("\\R")) {
+
                 String trimmedLine = line.trim();
 
                 if (!trimmedLine.startsWith("at ")) {
@@ -244,7 +249,6 @@ public class ThreadAnalysisService {
             }
         }
 
-        // Sort methods by frequency in descending order.
         Map<String, Integer> sortedFrequency = new LinkedHashMap<>();
 
         methodFrequency.entrySet().stream()
@@ -284,7 +288,7 @@ public class ThreadAnalysisService {
     private List<ThreadGroupSummary> buildThreadGroupSummaries(
             List<ThreadInfo> threads) {
 
-        Map<String, ThreadGroupSummary> groups = new HashMap<>();
+        Map<String, ThreadGroupSummary> groups = new LinkedHashMap<>();
 
         for (ThreadInfo thread : threads) {
 
@@ -309,18 +313,16 @@ public class ThreadAnalysisService {
             } else if ("WAITING".equals(state)
                     || "TIMED_WAITING".equals(state)) {
                 summary.setIdleCount(summary.getIdleCount() + 1);
-            } else if ("RUNNABLE".equals(state)
-                    || "NEW".equals(state)) {
+            } else if ("RUNNABLE".equals(state)) {
+                // Only RUNNABLE threads count as active/busy.
                 summary.setActiveCount(summary.getActiveCount() + 1);
             }
         }
 
         return groups.values().stream()
-                .sorted(
-                        Comparator.comparingInt(
-                                ThreadGroupSummary::getThreadCount
-                        ).reversed()
-                )
+                .sorted(Comparator.comparingInt(
+                        ThreadGroupSummary::getThreadCount
+                ).reversed())
                 .toList();
     }
 

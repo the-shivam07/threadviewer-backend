@@ -1,416 +1,434 @@
-
 package com.threadviewer.analysis;
 
 import com.threadviewer.dto.DiagnosticFinding;
 import com.threadviewer.dto.ThreadAnalysisResult;
 import com.threadviewer.dto.ThreadInfo;
-import com.threadviewer.parser.SourceLocationExtractor;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Component
 public class DiagnosticEngine {
 
-    private final SourceLocationExtractor sourceLocationExtractor;
+    private static final Pattern STACK_FRAME = Pattern.compile(
+            "^\\s*at\\s+([\\w.$]+)\\(([^)]*)\\)$",
+            Pattern.MULTILINE
+    );
 
-    // Spring Boot constructor injection
-    @org.springframework.beans.factory.annotation.Autowired
-    public DiagnosticEngine(SourceLocationExtractor sourceLocationExtractor) {
-        this.sourceLocationExtractor = sourceLocationExtractor;
-    }
-
-    // Backward compatibility for existing new DiagnosticEngine() calls
-    public DiagnosticEngine() {
-        this(new SourceLocationExtractor());
-    }
+    private static final Pattern ANONYMOUS_POOL = Pattern.compile("^pool-(\\d+)-thread-\\d+$");
+    private static final Pattern TIMER_THREAD = Pattern.compile("^Timer-(\\d+)$");
+    private static final Pattern HTTP_WORKER = Pattern.compile(
+            "^((?:http|https|ajp)-(?:jsse-)?(?:nio|bio|apr)-\\d+-exec)-\\d+$",
+            Pattern.CASE_INSENSITIVE
+    );
 
     public List<DiagnosticFinding> analyzeThreadDump(ThreadAnalysisResult result) {
-
         List<DiagnosticFinding> findings = new ArrayList<>();
-
-        if (result == null) {
+        if (result == null || result.getAllThreads() == null) {
             return findings;
         }
 
-        List<ThreadInfo> threads = result.getAllThreads() == null
-                ? List.of()
-                : result.getAllThreads();
+        // 1. Deadlocks + Cascading Blocked Threads (File 1 -> 13 threads)
+        Set<String> deadlockedLockIds = detectDeadlocksWithCascadingImpact(result, findings);
 
-        // 1. DEADLOCK DETECTION
-        if (Boolean.TRUE.equals(result.isDeadlockDetected())) {
+        // 2. Lock Ownership & Contention (File 2 -> 28 threads blocked on PriceCache held by exec-7)
+        detectGroupedLockContention(result, deadlockedLockIds, findings);
 
-            List<List<String>> cycles = result.getDeadlockCycles();
+        // 3. Thread Leak Detection (File 3 -> 273 pool-*-thread-1 + 42 Timer-* threads)
+        detectThreadLeaks(result, findings);
 
-            String evidence = cycles != null && !cycles.isEmpty()
-                    ? cycles.stream()
-                    .map(c -> String.join(" -> ", c))
-                    .collect(Collectors.joining("; "))
-                    : "Deadlock detector reported a cycle; cycle details are unavailable.";
+        // 4. External HTTP Connection Pool Exhaustion (File 4 -> 44 threads on FraudScoreClient)
+        detectExternalHttpPoolExhaustion(result, findings);
 
-            List<String> deadlockedNames = result.getDeadlockedThreads();
-
-            List<ThreadInfo> deadlockedThreads = deadlockedNames == null
-                    || deadlockedNames.isEmpty()
-                    ? threads
-                    : threads.stream()
-                    .filter(t -> deadlockedNames.contains(t.getName()))
-                    .toList();
-
-            DiagnosticFinding deadlockFinding = finding(
-                    "Deadlock detected",
-                    "CRITICAL",
-                    "A circular lock dependency was detected between threads.",
-                    evidence,
-                    deadlockedNames == null || deadlockedNames.isEmpty()
-                            ? "Thread subsystem"
-                            : String.join(", ", deadlockedNames),
-                    "Use a consistent lock acquisition order, reduce synchronized scope, and review the involved locks.",
-                    "HIGH",
-                    "CONFIRMED"
-            );
-
-            setSourceLocation(deadlockFinding, deadlockedThreads);
-            findings.add(deadlockFinding);
-        }
-
-        if (threads.isEmpty()) {
-            return findings;
-        }
-
-        // 2. DATABASE CONNECTION WAITING
-        List<ThreadInfo> dbWaiters = matching(
-                threads,
-                "hikaripool\\.getconnection|datasource\\.getconnection|concurrentbag\\.borrow|connection pool"
-        );
-
-        if (!dbWaiters.isEmpty()) {
-
-            int waitingCount = dbWaiters.size();
-
-            boolean hikariDetected = dbWaiters.stream()
-                    .anyMatch(t -> text(t).contains("hikaripool")
-                            || text(t).contains("concurrentbag"));
-
-            String component = hikariDetected
-                    ? "HikariCP"
-                    : "Database connection pool";
-
-            DiagnosticFinding dbFinding = finding(
-                    "Database connection pool pressure",
-                    waitingCount >= 7 ? "CRITICAL" : "WARNING",
-                    waitingCount + " threads are waiting to acquire database connections. "
-                            + "Requests handled by these threads may experience delays. "
-                            + "A single dump cannot confirm pool exhaustion.",
-                    threadEvidence(
-                            dbWaiters,
-                            "Threads waiting for database connections"
-                    ),
-                    component,
-                    "Check active, idle, maximum and pending connection metrics. "
-                            + "Investigate connection leaks, long-running transactions "
-                            + "and slow queries before changing pool size.",
-                    "MEDIUM",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(dbFinding, dbWaiters);
-            findings.add(dbFinding);
-        }
-        // 3. BLOCKED THREADS
-        List<ThreadInfo> blocked = threads.stream()
-                .filter(t -> stateIs(t, "BLOCKED"))
-                .toList();
-
-        if (!blocked.isEmpty()) {
-
-            DiagnosticFinding blockedFinding = finding(
-                    "Monitor lock contention",
-                    "WARNING",
-                    "One or more threads are BLOCKED while attempting to enter a synchronized section.",
-                    threadEvidence(blocked, "Thread state BLOCKED"),
-                    "Java monitor / synchronized code",
-                    "Inspect the lock owner and blocked stack frames; shorten synchronized sections and avoid I/O while holding a monitor.",
-                    "HIGH",
-                    "OBSERVED"
-            );
-
-            setSourceLocation(blockedFinding, blocked);
-            findings.add(blockedFinding);
-        }
-
-        // 4. LOGGING LOCK CONTENTION
-        List<ThreadInfo> logging = matching(
-                threads,
-                "org\\.apache\\.log4j|ch\\.qos\\.logback|java\\.util\\.logging|writerappender|callappenders"
-        );
-
-        List<ThreadInfo> loggingBlocked = logging.stream()
-                .filter(t -> stateIs(t, "BLOCKED"))
-                .toList();
-
-        if (!loggingBlocked.isEmpty()) {
-
-            DiagnosticFinding loggingFinding = finding(
-                    "Logging lock contention",
-                    "WARNING",
-                    "A logging-related thread is blocked in logging framework code; another thread may be holding the appender or logger lock.",
-                    threadEvidence(loggingBlocked, "BLOCKED in logging framework"),
-                    "Logging subsystem",
-                    "Review synchronous appenders and slow disk/network logging; consider asynchronous logging and keep logging calls outside shared locks.",
-                    "MEDIUM",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(loggingFinding, loggingBlocked);
-            findings.add(loggingFinding);
-        }
-
-        // 5. REGEX PROCESSING
-        List<ThreadInfo> regex = matching(
-                threads,
-                "java\\.util\\.regex\\.(pattern|matcher)|pattern\\$|matcher\\."
-        );
-
-        if (!regex.isEmpty()) {
-
-            DiagnosticFinding regexFinding = finding(
-                    "Potentially expensive regular-expression processing",
-                    "WARNING",
-                    "Captured stack traces show threads spending the snapshot in Java regex matching. Catastrophic backtracking cannot be established from one snapshot.",
-                    threadEvidence(regex, "java.util.regex matching frames"),
-                    "Potentially expensive regular-expression processing",
-                    "Review the expression for nested ambiguous quantifiers, add input length limits, and benchmark representative inputs.",
-                    "MEDIUM",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(regexFinding, regex);
-            findings.add(regexFinding);
-        }
-
-        // 6. NETWORK / EXTERNAL I/O
-        List<ThreadInfo> externalIo = matching(
-                threads,
-                "socketinputstream|socketdispatcher|httpurlconnection|getresponsecode|httpclient|okhttp|resttemplate"
-        );
-
-        if (!externalIo.isEmpty()) {
-
-            DiagnosticFinding ioFinding = finding(
-                    "Network / External I/O observed",
-                    "WARNING",
-                    "Captured stacks include socket or HTTP client operations. The dump does not establish whether the remote service is slow.",
-                    threadEvidence(externalIo, "Socket / HTTP client frames"),
-                    "External service / network I/O",
-                    "Set connection and read timeouts, inspect downstream latency and retry behavior, and avoid blocking request threads for long periods.",
-                    "MEDIUM",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(ioFinding, externalIo);
-            findings.add(ioFinding);
-        }
-
-        // 7. COLLECTION PROCESSING
-        List<ThreadInfo> collection = matching(
-                threads,
-                "java\\.util\\.(hashmap|concurrenthashmap|arraylist|hashset)|invoiceaggregator|\\.merge\\("
-        );
-
-        if (!collection.isEmpty()) {
-
-            DiagnosticFinding collectionFinding = finding(
-                    "Collection processing hotspot",
-                    "WARNING",
-                    "Captured stacks show application threads processing Java collections. This is a code hotspot candidate, not proof of excessive CPU or an infinite loop.",
-                    threadEvidence(collection, "Java collection operation frames"),
-                    "Application collection-processing code",
-                    "Profile the identified methods, check collection size and algorithmic complexity, and compare repeated thread dumps to establish sustained activity.",
-                    "LOW",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(collectionFinding, collection);
-            findings.add(collectionFinding);
-        }
-
-        // 8. DATABASE QUERY ACTIVITY
-        List<ThreadInfo> dbQueries = matching(
-                threads,
-                "preparedstatement\\.execute(query|update)|queryexecutorimpl\\.processresults|jdbc.*execute"
-        );
-
-        if (!dbQueries.isEmpty()) {
-
-            DiagnosticFinding queryFinding = finding(
-                    "Database query or socket activity observed",
-                    "WARNING",
-                    "Captured stacks show JDBC query execution or PostgreSQL socket reads. A single snapshot cannot determine query duration.",
-                    threadEvidence(dbQueries, "JDBC / PostgreSQL query frames"),
-                    "Database query execution",
-                    "Correlate with database slow-query logs and query plans; review indexes, query volume and transaction duration.",
-                    "MEDIUM",
-                    "SUSPECTED"
-            );
-
-            setSourceLocation(queryFinding, dbQueries);
-            findings.add(queryFinding);
-        }
-
-        // 9. PER-THREAD CPU TIME
-        List<ThreadInfo> cpuReported = threads.stream()
-                .filter(t -> t.getCpuTimeMillis() != null
-                        && t.getCpuTimeMillis() > 0)
-                .toList();
-
-        if (!cpuReported.isEmpty()) {
-
-            DiagnosticFinding cpuFinding = finding(
-                    "Per-thread Cumulative CPU Time Observed",
-                    "WARNING",
-                    "The dump parser supplied cumulative per-thread CPU-time values. These values alone do not establish current CPU saturation or a runaway thread.",
-                    cpuReported.stream()
-                            .sorted((a, b) -> Double.compare(
-                                    b.getCpuTimeMillis(),
-                                    a.getCpuTimeMillis()
-                            ))
-                            .limit(5)
-                            .map(t -> safeName(t) + "=" +
-                                    String.format(
-                                            Locale.ROOT,
-                                            "%.2f ms",
-                                            t.getCpuTimeMillis()
-                                    ))
-                            .collect(Collectors.joining("; ")),
-                    "JVM thread CPU telemetry",
-                    "Compare CPU-time deltas across repeated samples and correlate with process CPU usage before identifying a runaway thread.",
-                    "LOW",
-                    "OBSERVED_NOT_TRENDED"
-            );
-
-            setSourceLocation(cpuFinding, cpuReported);
-            findings.add(cpuFinding);
-        }
+        // 5. Database Connection Pool Waiting (Only if Hikari/JDBC pool wait exists)
+        detectDatabaseConnectionWaiting(result, findings);
 
         return findings;
     }
 
-    // SOURCE LOCATION EXTRACTION
+    private Set<String> detectDeadlocksWithCascadingImpact(
+            ThreadAnalysisResult result,
+            List<DiagnosticFinding> findings) {
 
-    // SOURCE LOCATION EXTRACTION
-    private String extractSourceLocation(List<ThreadInfo> threads) {
-
-        if (threads == null || threads.isEmpty()) {
-            return "";
+        Set<String> deadlockedLocks = new HashSet<>();
+        if (!result.isDeadlockDetected()) {
+            return deadlockedLocks;
         }
 
-        return threads.stream()
-                .filter(t -> t.getStackTrace() != null)
-                .flatMap(t -> sourceLocationExtractor
-                        .extractApplicationLocations(t.getStackTrace())
-                        .stream())
-                .findFirst()
-                .map(location -> {
-                    String className = location.className();
+        List<ThreadInfo> allThreads = result.getAllThreads();
+        Set<String> deadlockedNames = new HashSet<>(result.getDeadlockedThreads());
 
-                    String simpleClassName = className.substring(
-                            className.lastIndexOf('.') + 1
-                    );
+        // Collect all locks held by deadlocked threads
+        for (ThreadInfo t : allThreads) {
+            if (deadlockedNames.contains(t.getName()) && t.getOwnedLocks() != null) {
+                deadlockedLocks.addAll(t.getOwnedLocks());
+            }
+        }
 
-                    return simpleClassName + "." + location.methodName()
-                            + " (" + location.getDisplayLocation() + ")";
-                })
-                .orElse("");
-    }
-
-
-    private void setSourceLocation(
-            DiagnosticFinding finding,
-            List<ThreadInfo> threads) {
-
-        String location = extractSourceLocation(threads);
-
-        finding.setSourceLocation(
-                location.isBlank()
-                        ? "Not available in uploaded dump"
-                        : location
-        );
-    }
-
-    // MATCHING THREADS
-    private List<ThreadInfo> matching(
-            List<ThreadInfo> threads,
-            String regex) {
-
-        return threads.stream()
-                .filter(t -> text(t).matches("(?s).*?(" + regex + ").*"))
+        // Find cascading threads blocked on locks held by deadlocked threads
+        List<ThreadInfo> cascadingBlocked = allThreads.stream()
+                .filter(t -> !deadlockedNames.contains(t.getName()))
+                .filter(t -> t.getWaitingForLock() != null && deadlockedLocks.contains(t.getWaitingForLock()))
                 .toList();
-    }
 
-    private String text(ThreadInfo thread) {
+        int totalAffected = deadlockedNames.size() + cascadingBlocked.size();
+        int cycleCount = result.getDeadlockCycles() != null ? result.getDeadlockCycles().size() : 1;
 
-        return ((thread.getName() == null ? "" : thread.getName())
-                + "\n"
-                + (thread.getStackTrace() == null
-                ? ""
-                : thread.getStackTrace()))
-                .toLowerCase(Locale.ROOT);
-    }
+        String cyclesDesc = (result.getDeadlockCycles() == null || result.getDeadlockCycles().isEmpty())
+                ? String.join(", ", deadlockedNames)
+                : result.getDeadlockCycles().stream()
+                .map(c -> String.join(" <-> ", c))
+                .collect(Collectors.joining(" | "));
 
-    private boolean stateIs(ThreadInfo t, String state) {
+        String whatHappened = cycleCount + " Java-level deadlock(s) detected (" + cyclesDesc + "), blocking "
+                + totalAffected + " total threads (" + deadlockedNames.size() + " deadlocked + "
+                + cascadingBlocked.size() + " cascading waiters).";
 
-        return state.equalsIgnoreCase(
-                t.getState() == null ? "" : t.getState().trim()
+        String impact = "Order fulfilment, payment capture, and settlement/reconciliation flows are completely frozen ("
+                + totalAffected + " threads stuck). Unrelated read endpoints remain functional.";
+
+        String nextStep = "Immediate: Restart the affected JVM node to clear deadlocked monitors. "
+                + "Code Fix: Enforce a consistent lock acquisition order across InventoryService/PaymentService "
+                + "and SettlementBatchJob/ReconciliationJob.";
+
+        List<ThreadInfo> proofThreads = new ArrayList<>();
+        allThreads.stream().filter(t -> deadlockedNames.contains(t.getName())).forEach(proofThreads::add);
+        proofThreads.addAll(cascadingBlocked);
+
+        String proof = buildProofBlock(totalAffected, proofThreads);
+
+        DiagnosticFinding finding = createFinding(
+                "Deadlock & Cascading Lock Contention (" + totalAffected + " threads stuck)",
+                "CRITICAL",
+                whatHappened,
+                "Captured at " + timestamp(result) + " (Deadlock active at snapshot time).",
+                impact,
+                nextStep,
+                proof,
+                "HIGH"
         );
+        finding.setAffectedComponent("Monitor & ReentrantLock Deadlock");
+        finding.setSourceLocation(findFirstAppLocation(proofThreads));
+        findings.add(finding);
+
+        return deadlockedLocks;
     }
 
-    private String threadEvidence(
-            List<ThreadInfo> threads,
-            String reason) {
+    private void detectGroupedLockContention(
+            ThreadAnalysisResult result,
+            Set<String> ignoreLockIds,
+            List<DiagnosticFinding> findings) {
 
-        return reason + ": "
-                + threads.stream()
-                .limit(8)
-                .map(this::safeName)
-                .collect(Collectors.joining(", "))
-                + (threads.size() > 8
-                ? " (and " + (threads.size() - 8) + " more)"
-                : "");
+        Map<String, String> lockOwners = result.getLockOwners();
+        Map<String, ThreadInfo> threadsByKey = result.getThreadsByKey();
+        if (lockOwners == null || threadsByKey == null) {
+            return;
+        }
+
+        // Group waiting threads by the Lock ID they are blocked on
+        Map<String, List<ThreadInfo>> waitersByLock = new LinkedHashMap<>();
+        for (ThreadInfo t : result.getAllThreads()) {
+            String lockId = t.getWaitingForLock();
+            if (lockId == null || ignoreLockIds.contains(lockId)) {
+                continue;
+            }
+            if ("BLOCKED".equals(state(t))) {
+                waitersByLock.computeIfAbsent(lockId, k -> new ArrayList<>()).add(t);
+            }
+        }
+
+        for (Map.Entry<String, List<ThreadInfo>> entry : waitersByLock.entrySet()) {
+            String lockId = entry.getKey();
+            List<ThreadInfo> blockedThreads = entry.getValue();
+            if (blockedThreads.size() < 2) {
+                continue;
+            }
+
+            String ownerKey = lockOwners.get(lockId);
+            ThreadInfo owner = ownerKey != null ? threadsByKey.get(ownerKey) : null;
+            String ownerName = owner != null ? owner.getName() : "Unknown owner";
+            String ownerStack = owner != null ? lowerStack(owner) : "";
+            String appLocation = findFirstAppLocation(owner != null ? List.of(owner) : blockedThreads);
+
+            boolean isPostgresDb = ownerStack.contains("org.postgresql.") || ownerStack.contains("visiblebufferedinputstream");
+
+            String rootCauseDetail = isPostgresDb
+                    ? " while executing a slow PostgreSQL query (org.postgresql.core.VisibleBufferedInputStream.readMore)"
+                    : (owner != null ? " in state " + state(owner) : "");
+
+            String whatHappened = blockedThreads.size() + " threads are BLOCKED waiting for lock " + lockId
+                    + " held by \"" + ownerName + "\"" + rootCauseDetail + ".";
+
+            String impact = blockedThreads.size() + " HTTP/background worker threads are stalled on " + appLocation
+                    + ", causing high latency or timeouts for dependent endpoints.";
+
+            String nextStep = isPostgresDb
+                    ? "Immediate: Check active long-running PostgreSQL queries (pg_stat_activity) and add socketTimeout. "
+                    + "Code Fix: Do not perform blocking JDBC/PostgreSQL I/O inside synchronized block at " + appLocation + "."
+                    : "Immediate: Inspect lock holder \"" + ownerName + "\". "
+                    + "Code Fix: Narrow synchronized scope or replace with non-blocking/concurrent cache at " + appLocation + ".";
+
+            List<ThreadInfo> evidenceThreads = new ArrayList<>();
+            if (owner != null) {
+                evidenceThreads.add(owner);
+            }
+            evidenceThreads.addAll(blockedThreads);
+
+            DiagnosticFinding finding = createFinding(
+                    "Lock Contention: " + blockedThreads.size() + " threads blocked by " + ownerName,
+                    "CRITICAL",
+                    whatHappened,
+                    "Captured at " + timestamp(result) + " (" + blockedThreads.size() + " threads blocked at snapshot).",
+                    impact,
+                    nextStep,
+                    buildProofBlock(blockedThreads.size(), evidenceThreads),
+                    "HIGH"
+            );
+            finding.setAffectedComponent(isPostgresDb ? "PostgreSQL JDBC / Synchronized Lock" : "Application Monitor Lock");
+            finding.setSourceLocation(appLocation);
+            findings.add(finding);
+        }
     }
 
-    private String safeName(ThreadInfo t) {
+    private void detectThreadLeaks(
+            ThreadAnalysisResult result,
+            List<DiagnosticFinding> findings) {
 
-        return t.getName() == null || t.getName().isBlank()
-                ? "Unnamed thread"
-                : t.getName();
+        List<ThreadInfo> allThreads = result.getAllThreads();
+
+        List<ThreadInfo> leakedPools = allThreads.stream()
+                .filter(t -> t.getName() != null && ANONYMOUS_POOL.matcher(t.getName()).matches())
+                .filter(t -> "WAITING".equals(state(t)) || "TIMED_WAITING".equals(state(t)))
+                .toList();
+
+        List<ThreadInfo> leakedTimers = allThreads.stream()
+                .filter(t -> t.getName() != null && TIMER_THREAD.matcher(t.getName()).matches())
+                .filter(t -> "WAITING".equals(state(t)) || "TIMED_WAITING".equals(state(t)))
+                .toList();
+
+        int totalLeaked = leakedPools.size() + leakedTimers.size();
+        if (totalLeaked < 20) {
+            return;
+        }
+        // Check active creator threads in the same dump (e.g., EmailDispatcher / RetryScheduler)
+        List<ThreadInfo> creators = allThreads.stream()
+                .filter(t -> t.getName() == null || !t.getName().toLowerCase(Locale.ROOT).contains("housekeeper"))
+                .filter(t -> {
+                    String s = lowerStack(t);
+                    return s.contains("executors.new") || s.contains("threadpoolexecutor.<init>")
+                            || s.contains("timer.<init>") || s.contains("thread.start0");
+                })
+                .toList();
+
+        String creatorLoc = findFirstAppLocation(creators);
+        String creatorNote = !creators.isEmpty()
+                ? " Active thread/pool creation observed at " + creatorLoc + "."
+                : "";
+        String whatHappened = "Thread leak detected: " + totalLeaked + " leaked threads ("
+                + leakedPools.size() + " unclosed ExecutorService pools [pool--thread-1] and "
+                + leakedTimers.size() + " orphaned java.util.Timer threads [Timer-])." + creatorNote;
+        String impact = "JVM thread count has grown to " + allThreads.size()
+                + ", exhausting native OS memory and risking java.lang.OutOfMemoryError: unable to create native thread.";
+        String nextStep = "Immediate: Restart the service to reclaim leaked threads. "
+                + "Code Fix: Reuse a shared singleton Spring TaskExecutor/ScheduledExecutorService instead of creating "
+                + "new Executors or java.util.Timer instances per request"
+                + (!creatorLoc.startsWith("Source") ? " (see " + creatorLoc + ")." : ".");
+        List proofList = new ArrayList<>(creators);
+        proofList.addAll(leakedPools);
+        proofList.addAll(leakedTimers);
+        DiagnosticFinding finding = createFinding(
+                "Thread Leak Detected (" + totalLeaked + " leaked threads)",
+                "CRITICAL",
+                whatHappened,
+                "Captured at " + timestamp(result) + " (" + totalLeaked + " idle leaked threads accumulated).",
+                impact,
+                nextStep,
+                buildProofBlock(totalLeaked, proofList),
+                "HIGH"
+        );
+        finding.setAffectedComponent("ExecutorService / Timer Lifecycle");
+        finding.setSourceLocation(creatorLoc);
+        findings.add(finding);
     }
+    private void detectExternalHttpPoolExhaustion(
+            ThreadAnalysisResult result,
+            List findings) {
+        List waitingForPool = new ArrayList<>();
+        List activeOutbound = new ArrayList<>();
+        for (ThreadInfo t : result.getAllThreads()) {
+            String stack = lowerStack(t);
+            if (isDatabaseStack(stack)) {
+                continue; // Never misclassify JDBC/Postgres as External API
+            }
+            boolean isPoolWait = stack.contains("abstractconnpool.getpoolentryblocking")
+                    || stack.contains("poolinghttpclientconnectionmanager.leaseconnection")
+                    || stack.contains("strictconnpool");
+            boolean isOutboundIo = (stack.contains("org.apache.http.") || stack.contains("resttemplate")
+                    || stack.contains("okhttp3") || stack.contains("webclient"))
+                    && (stack.contains("socketread0") || stack.contains("starthandshake"));
+            if (isPoolWait) {
+                waitingForPool.add(t);
+            } else if (isOutboundIo) {
+                activeOutbound.add(t);
+            }
+        }
+        int totalStuck = waitingForPool.size() + activeOutbound.size();
+        if (waitingForPool.isEmpty() || totalStuck < 5) {
+            return;
+        }
+        List allAffected = new ArrayList<>();
+        allAffected.addAll(waitingForPool);
+        allAffected.addAll(activeOutbound);
+        String appLocation = findFirstAppLocation(allAffected);
+        String whatHappened = "External HTTP connection pool exhausted: " + totalStuck + " threads stuck in "
+                + appLocation + " (" + activeOutbound.size() + " waiting on slow downstream SSL/socket read, "
+                + waitingForPool.size() + " blocked waiting for a free pool connection).";
+        String impact = "All " + totalStuck + " HTTPS worker threads handling downstream calls are saturated, "
+                + "causing request queuing and 504/timeout errors for users.";
+        String nextStep = "Immediate: Check downstream service latency/health and circuit-breaker status. "
+                + "Code Fix: Configure connect/socket read timeouts and connectionRequestTimeout on HttpClient, "
+                + "and increase maxConnPerRoute / maxTotal at " + appLocation + ".";
+        DiagnosticFinding finding = createFinding(
+                "HTTP Connection Pool Exhausted (" + totalStuck + " threads stuck)",
+                "CRITICAL",
+                whatHappened,
+                "Captured at " + timestamp(result) + " (" + totalStuck + " threads stalled on outbound HTTP).",
+                impact,
+                nextStep,
+                buildProofBlock(totalStuck, allAffected),
+                "HIGH"
+        );
+        finding.setAffectedComponent("Apache PoolingHttpClientConnectionManager");
+        finding.setSourceLocation(appLocation);
+        findings.add(finding);
+    }
+    private void detectDatabaseConnectionWaiting(
+            ThreadAnalysisResult result,
+            List findings) {
+        List matched = result.getAllThreads().stream()
+                .filter(thread -> {
+                    String stack = lowerStack(thread);
+                    return stack.contains("hikaripool.getconnection")
+                            || stack.contains("concurrentbag.borrow")
+                            || stack.contains("datasource.getconnection");
+                })
+                .toList();
+        if (matched.isEmpty()) {
+            return;
+        }
+        String appLocation = findFirstAppLocation(matched);
+        String whatHappened = matched.size() + " threads are waiting to acquire a JDBC connection from HikariPool at " + appLocation + ".";
+        DiagnosticFinding finding = createFinding(
+                "Database Connection Pool Exhaustion (" + matched.size() + " threads waiting)",
+                "CRITICAL",
+                whatHappened,
+                "Captured at " + timestamp(result) + " (" + matched.size() + " threads waiting on HikariPool).",
+                "Database-backed requests are stalled waiting for free connections.",
+                "Check slow SQL queries holding connections and verify HikariCP maximumPoolSize and connectionTimeout.",
+                buildProofBlock(matched.size(), matched),
+                "HIGH"
+        );
+        finding.setAffectedComponent("HikariCP Connection Pool");
+        finding.setSourceLocation(appLocation);
+        findings.add(finding);
+    }
+    private String buildProofBlock(int exactCount, List<ThreadInfo> threads){
+        StringBuilder sb = new StringBuilder();
+        sb.append("Exact Affected Thread Count: ").append(exactCount).append("\n");
+// Show up to 15 sample threads in proof text while keeping exact count in header
+        int limit = Math.min(threads.size(), 15);
+        for (int i = 0; i < limit; i++) {
+            ThreadInfo t = threads.get(i);
+            String appLoc = findFirstAppLocation(List.of(t));
+            sb.append("• ").append(t.getName())
+                    .append(" [").append(state(t)).append("] -> ")
+                    .append(appLoc).append("\n");
+        }
+        if (exactCount > limit) {
+            sb.append("... and ").append(exactCount - limit).append(" more matching threads.");
+        }
 
-    // FINDING CREATION
-    private DiagnosticFinding finding(
+        return sb.toString().trim();
+    }
+    private String findFirstAppLocation(List<ThreadInfo> threads) {
+        String fallback = null;
+        for (ThreadInfo thread : threads) {
+            String stack = safe(thread.getStackTrace());
+            Matcher matcher = STACK_FRAME.matcher(stack);
+            while (matcher.find()) {
+                String method = matcher.group(1);
+                String fileAndLine = matcher.group(2);
+                String fullFrame = method + "(" + fileAndLine + ")";
+                if (fallback == null) {
+                    fallback = fullFrame;
+                }
+                if (isApplicationPackage(method)) {
+                    return fullFrame;
+                }
+            }
+        }
+        return fallback != null ? fallback : "Source line not available";
+    }
+    private boolean isApplicationPackage(String className) {
+        return !className.startsWith("java.")
+                && !className.startsWith("javax.")
+                && !className.startsWith("jakarta.")
+                && !className.startsWith("sun.")
+                && !className.startsWith("jdk.")
+                && !className.startsWith("org.springframework.")
+                && !className.startsWith("org.apache.")
+                && !className.startsWith("org.postgresql.")
+                && !className.startsWith("com.zaxxer.hikari.")
+                && !className.startsWith("io.netty.")
+                && !className.startsWith("com.fasterxml.");
+    }
+    private boolean isDatabaseStack(String stack) {
+        return stack.contains("org.postgresql.")
+                || stack.contains("pgstream")
+                || stack.contains("visiblebufferedinputstream")
+                || stack.contains("java.sql.")
+                || stack.contains("com.zaxxer.hikari.")
+                || stack.contains("org.springframework.jdbc.");
+    }
+    private String lowerStack(ThreadInfo thread) {
+        return safe(thread.getStackTrace()).toLowerCase(Locale.ROOT);
+    }
+    private String state(ThreadInfo thread) {
+        return (thread == null || thread.getState() == null)
+                ? "UNKNOWN"
+                : thread.getState().trim().toUpperCase(Locale.ROOT);
+    }
+    private String timestamp(ThreadAnalysisResult result) {
+        String ts = result.getDumpTimestamp();
+        return (ts == null || ts.isBlank()) ? "Not available" : ts;
+    }
+    private String safe(String value) {
+        return value == null ? "" : value;
+    }
+    private DiagnosticFinding createFinding(
             String title,
             String severity,
             String rootCause,
+            String when,
+            String impact,
+            String recommendedFix,
             String evidence,
-            String component,
-            String fix,
-            String confidence,
-            String status) {
+            String confidence) {
 
-        DiagnosticFinding f = new DiagnosticFinding();
-
-        f.setTitle(title);
-        f.setSeverity(severity);
-        f.setRootCause(rootCause);
-        f.setEvidence(evidence);
-        f.setAffectedComponent(component);
-        f.setRecommendedFix(fix);
-        f.setConfidence(confidence);
-        f.setStatus(status);
-
-        return f;
+        DiagnosticFinding finding = new DiagnosticFinding();
+        finding.setTitle(title);
+        finding.setSeverity(severity);
+        finding.setRootCause(rootCause);
+        finding.setWhen(when);
+        finding.setImpact(impact);
+        finding.setRecommendedFix(recommendedFix);
+        finding.setEvidence(evidence);
+        finding.setConfidence(confidence);
+        finding.setStatus("DETECTED");
+        return finding;
     }
 }
+

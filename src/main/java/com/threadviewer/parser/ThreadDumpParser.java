@@ -73,6 +73,7 @@ public class ThreadDumpParser {
 
         String currentHeaderLine = null;
         boolean threadStarted = false;
+        boolean inOwnableSynchronizers = false;
 
         for (String line : lines) {
 
@@ -149,6 +150,7 @@ public class ThreadDumpParser {
                 stackTrace = new StringBuilder();
                 waitingForLock = null;
                 ownedLocks = new ArrayList<>();
+                inOwnableSynchronizers = false;
 
                 threadStarted = true;
                 continue;
@@ -172,17 +174,39 @@ public class ThreadDumpParser {
                         : stateLine;
             }
 
+            // Detect ownable synchronizer section for ReentrantLock and similar locks.
+            if (line.contains("Locked ownable synchronizers:")) {
+                inOwnableSynchronizers = true;
+            }
+
+            if (inOwnableSynchronizers && line.isBlank()) {
+                inOwnableSynchronizers = false;
+            }
+
             Matcher lockMatcher = LOCK_ID.matcher(line);
 
             while (lockMatcher.find()) {
                 String lockId = lockMatcher.group(1);
 
-                if (line.contains("waiting to lock")) {
+                // Detect threads waiting for monitor locks.
+                if (line.contains("waiting to lock")
+                        || line.contains("waiting to re-lock in wait()")
+                        || line.contains("parking to wait for")) {
                     waitingForLock = lockId;
                 }
 
+                // Detect monitor locks owned by this thread.
                 if (line.contains("locked <")) {
-                    ownedLocks.add(lockId);
+                    if (!ownedLocks.contains(lockId)) {
+                        ownedLocks.add(lockId);
+                    }
+                }
+
+                // Detect ownable synchronizers owned by this thread.
+                if (inOwnableSynchronizers && line.trim().startsWith("- <")) {
+                    if (!ownedLocks.contains(lockId)) {
+                        ownedLocks.add(lockId);
+                    }
                 }
             }
 

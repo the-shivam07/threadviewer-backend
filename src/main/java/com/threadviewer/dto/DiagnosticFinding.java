@@ -1,7 +1,9 @@
+
 package com.threadviewer.dto;
 
 public class DiagnosticFinding {
 
+    // Existing fields - preserved for frontend compatibility
     private String title;
     private String severity;
     private String rootCause;
@@ -12,13 +14,9 @@ public class DiagnosticFinding {
     private String status;
     private String sourceLocation;
 
-    public String getSourceLocation() {
-        return sourceLocation;
-    }
-
-    public void setSourceLocation(String sourceLocation) {
-        this.sourceLocation = sourceLocation;
-    }
+    // New five-point diagnostic structure
+    private String when;
+    private String impact;
 
     public String getTitle() {
         return title;
@@ -82,5 +80,31 @@ public class DiagnosticFinding {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getSourceLocation() {
+        return sourceLocation;
+    }
+
+    public void setSourceLocation(String sourceLocation) {
+        this.sourceLocation = sourceLocation;
+    }
+
+    // New fields
+
+    public String getWhen() {
+        return when;
+    }
+
+    public void setWhen(String when) {
+        this.when = when;
+    }
+
+    public String getImpact() {
+        return impact;
+    }
+
+    public void setImpact(String impact) {
+        this.impact = impact;
     }
 }

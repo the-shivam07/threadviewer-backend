@@ -301,13 +301,15 @@ const toggleWebGroup = key => {
   }));
 };
 
-const webPoolMax = 10; // Confirmed configured HTTP thread-pool maximum
 const observedWebThreads = webThreads.length;
+const webPoolMax = Math.max(observedWebThreads, 1);
 const freeWebThreads = webCounts.free;
 const unknownWebThreads = webCounts.unknown;
+const stuckWebThreads = webCounts.blocked + webCounts.db;
 
-const busyWebThreads =
-  webCounts.db + webCounts.query + webCounts.api + webCounts.blocked;
+const busyWebThreads = webCounts.query + webCounts.api;
+
+
 
 const utilizationPercent =
   observedWebThreads > 0
@@ -357,9 +359,8 @@ const webColors = webAvailabilityColor[webAvailabilityStatus] || {
 const webAvailabilityText =
   observedWebThreads === 0
     ? "Web thread information unavailable"
-    : isPoolExhausted
-      ? "100% Busy · Pool Exhausted"
-      : `${freeWebThreads} Idle · ${busyWebThreads} Busy (${utilizationPercent}% Utilized)`;
+    : `${freeWebThreads} Idle · ${busyWebThreads} Busy · ${stuckWebThreads} Stuck/Blocked`;
+
 
 
 const dbWaitThreads = all.filter(t =>
@@ -1671,7 +1672,7 @@ const methodFrequency =
 
 
       <main className="container" id="dashboard">
-        {result && <PictureOneDashboard result={result} threads={allThreads} />}
+        {result && <z result={result} threads={allThreads} />}
       {result && (() => {
           const findings = Array.isArray(result?.diagnosticFindings)
             ? result.diagnosticFindings
@@ -2149,76 +2150,80 @@ const cpuSourceLocations = [
                 <span className="developer-status">Analysis loaded</span>
               </div>
 
-              <section className="developer-story-section">
-                <h2><span>1</span> Why the app stopped responding (read left to right)</h2>
-                {mainFinding ? (
-                  <div className="developer-story-panel">
-                  <div className="diagnostic-flow-row story-four-cards">
-                    <article className="diagnostic-flow-card root">
-                      <span className="diagnostic-flow-label">ROOT CAUSE</span>
-                      <strong>{mainFinding.title || "Primary issue identified"}</strong>
-               <p>
-  {storyDbWaitingCount > 0
-    ? "Web requests are waiting while database connections remain occupied."
-    : "The uploaded dump identifies this issue in the application."}
-</p>                      <small className="story-code">{mainSourceLocations[0] || "Source location unavailable"}</small>
-                    </article>
+              <section className="developer-story-section" style={{ textAlign: "left" }}>
+                <h2><span>1</span> Root Cause Analysis (5-Point Developer Breakdown)</h2>
+                {Array.isArray(result?.diagnosticFindings) && result.diagnosticFindings.length > 0 ? (
+                  result.diagnosticFindings.map((finding, idx) => (
+                    <div
+                      className="developer-panel"
+                      key={idx}
+                      style={{
+                        marginBottom: "1.5rem",
+                        padding: "1.5rem",
+                        borderLeft: "4px solid #ef4444",
+                        textAlign: "left",
+                        background: "rgba(15, 23, 42, 0.65)",
+                        borderRadius: "10px",
+                        border: "1px solid rgba(255, 255, 255, 0.08)"
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          marginBottom: "1rem",
+                          paddingBottom: "0.75rem",
+                          borderBottom: "1px solid rgba(255, 255, 255, 0.08)"
+                        }}
+                      >
+                        <strong style={{ fontSize: "1.15rem", color: "#f8fafc" }}>{finding.title}</strong>
+                        <span className="developer-status" style={{ background: "rgba(239, 68, 68, 0.15)", color: "#f87171", borderColor: "rgba(239, 68, 68, 0.4)" }}>
+                          {finding.severity}
+                        </span>
+                      </div>
 
-                    <span className="diagnostic-flow-connector">→</span>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
+                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#f87171", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>1. WHAT HAPPENED</div>
+                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.rootCause}</div>
+                        </div>
 
-                    <article className="diagnostic-flow-card evidence">
-                     <strong>Requests wait for DB connections</strong>
-                     <p>
-                       {storyDbWaitingCount > 0
-                         ? `${storyDbWaitingCount} threads are waiting for a database connection.`
-                         : "No database connection waits found in this dump."}
-                     </p>
-                      <small className="story-code">{storyPoolMethod}</small>
-                    </article>
+                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#fbbf24", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>2. WHEN</div>
+                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.when}</div>
+                        </div>
 
-                    <span className="diagnostic-flow-connector">→</span>
+                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#38bdf8", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>3. IMPACT</div>
+                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.impact}</div>
+                        </div>
 
-                    <article className="diagnostic-flow-card change">
-                      <strong>Web threads queue up</strong>
-<p>
-  {storyWebDbWaitingCount > 0
-    ? `${storyWebDbWaitingCount} of ${storyWebThreads.length} observed web threads are waiting for a database connection.`
-    : "No observed web threads are waiting for a database connection."}
-</p>                      <small className="story-code">HTTP worker threads</small>
-                    </article>
+                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#4ade80", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>4. NEXT STEP</div>
+                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.recommendedFix}</div>
+                        </div>
+                      </div>
 
-                    <span className="diagnostic-flow-connector">→</span>
-
-                    <article className="diagnostic-flow-card impact">
-                      <span className="diagnostic-flow-label">WHAT USERS SEE</span>
-                      <strong>Pages may hang or time out</strong>
-
-<p>
-  {storyWebThreads.length === 0
-    ? "No web threads were detected in this dump."
-    : storyWebDbWaitingCount === storyWebThreads.length
-      ? `All ${storyWebThreads.length} observed web threads are waiting for DB connections. New requests may queue or time out.`
-      : storyWebDbWaitingCount > 0
-        ? `${storyWebDbWaitingCount} of ${storyWebThreads.length} web threads are waiting for DB connections. Other observed threads are available to process requests.`
-        : `All ${storyWebThreads.length} observed web threads are free from DB connection waits in this dump.`
-  }
-</p>
-
-</article>
-</div>                  <div className="developer-look-closer">
-                    <strong>Look closer:</strong>
-                    Check Hikari configuration:
-                    <code>maximumPoolSize</code>
-                    and
-                    <code>leakDetectionThreshold</code>
-                    to investigate connection pressure.
-                  </div>
-
-                  </div>
+                      <div style={{ background: "rgba(2, 6, 23, 0.6)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                        <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.05em", marginBottom: "0.5rem" }}>
+                          5. PROOF · LOCATION: <code style={{ color: "#38bdf8" }}>{finding.sourceLocation}</code>
+                        </div>
+                        <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: "0.84rem", color: "#cbd5e1", lineHeight: 1.55, textAlign: "left" }}>
+                          {finding.evidence}
+                        </pre>
+                      </div>
+                    </div>
+                  ))
                 ) : (
-                  <div className="developer-panel"><p className="developer-empty">No supported primary application failure was identified in this dump.</p></div>
+                  <div className="developer-panel">
+                    <p className="developer-empty">No critical lock contention, deadlock, thread leak, or pool exhaustion detected in this dump.</p>
+                  </div>
                 )}
               </section>
+
+
+
 
 {showCpuStory && (
   <section className="developer-story-section">
@@ -2314,9 +2319,20 @@ const cpuSourceLocations = [
                                 <strong>{row.where}</strong>
                                 <small className="developer-table-source">Source: {sourceLabel(sourceLocationsFor(row.finding))}</small>
                               </td>
-                              <td>{row.evidence}</td>
-                              <td>{row.change}</td>
-                              <td>{row.verify}</td>
+                             <td>{row.finding?.rootCause || row.evidence}</td>
+                             <td>{row.finding?.recommendedFix || row.change}</td>
+                             <td>
+                               {/leak/i.test(row.finding?.title || "")
+                                 ? "Thread count stays stable across consecutive dumps with no unclosed pool-*-thread-* or Timer-* buildup."
+                                 : /http connection pool/i.test(row.finding?.title || "")
+                                   ? "Zero threads blocked in getPoolEntryBlocking and outbound HTTP latency remains within configured timeouts."
+                                   : /deadlock/i.test(row.finding?.title || "")
+                                     ? "Zero Java-level deadlock cycles and zero cascading BLOCKED threads on affected monitors."
+                                     : /lock contention/i.test(row.finding?.title || "")
+                                       ? "Lock hold time drops and zero worker threads queue on the contested monitor."
+                                       : row.verify}
+                             </td>
+
                             </tr>
                           ))}
                         </tbody>
@@ -2332,9 +2348,10 @@ const cpuSourceLocations = [
                 <p><strong>Fix order:</strong> Address the primary application failure first{showCpuStory ? "; then profile and validate the separate CPU/code hotspot." : "; do not change unrelated components without supporting evidence."}</p>
                 <p><strong>To prove it:</strong> Capture at least two or three thread dumps several seconds apart after the change. Compare the same thread stacks and CPU-time deltas, and correlate with runtime metrics where available.</p>
               </div>
-            </section>
-          );
-        })()}
+               </section>
+             );
+           })()}
+
 
         <section className="page-heading">
           <div>
@@ -3608,4 +3625,4 @@ const cpuSourceLocations = [
   );
 }
 
-export default App;
+export default Apgh auth statusp;

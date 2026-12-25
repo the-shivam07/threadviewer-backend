@@ -36,6 +36,53 @@ public class ThreadAnalysisResult {
 
     private List<DiagnosticFinding> diagnosticFindings;
 
+    private String dumpTimestamp;
+
+    private Map<String, String> lockOwners = new LinkedHashMap<>();
+
+    private Map<String, String> threadWaitingLocks = new LinkedHashMap<>();
+
+    private Map<String, ThreadInfo> threadsByKey = new LinkedHashMap<>();
+
+    public String getDumpTimestamp() {
+        return dumpTimestamp;
+    }
+
+    public void setDumpTimestamp(String dumpTimestamp) {
+        this.dumpTimestamp = dumpTimestamp;
+    }
+
+    public Map<String, String> getLockOwners() {
+        return lockOwners;
+    }
+
+    public void setLockOwners(Map<String, String> lockOwners) {
+        this.lockOwners = lockOwners == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(lockOwners);
+    }
+
+    public Map<String, String> getThreadWaitingLocks() {
+        return threadWaitingLocks;
+    }
+
+    public void setThreadWaitingLocks(
+            Map<String, String> threadWaitingLocks) {
+        this.threadWaitingLocks = threadWaitingLocks == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(threadWaitingLocks);
+    }
+
+    public Map<String, ThreadInfo> getThreadsByKey() {
+        return threadsByKey;
+    }
+
+    public void setThreadsByKey(Map<String, ThreadInfo> threadsByKey) {
+        this.threadsByKey = threadsByKey == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(threadsByKey);
+    }
+
     public ThreadAnalysisResult() {
     }
 
