@@ -1,185 +1,171 @@
 # ThreadViewer
 
-ThreadViewer is a Java-based application for analyzing Java thread
-dumps. The current backend parses thread-dump files, summarizes thread
-states, detects deadlocks, and stores analysis summaries in PostgreSQL.
+ThreadViewer analyzes Java thread dumps, memory summaries and heap dumps.
+It has a Spring Boot REST backend and a React dashboard.
 
-> Project status: Thread dump backend and basic analysis history API are
-> implemented and tested. React frontend, heap-dump analysis, and
-> additional memory-analysis capabilities are planned.
+## Features
 
-## Current Features
-
--   Upload a thread dump as a text file.
--   Parse thread information such as thread name, ID, state, daemon
-    status, priority, stack trace, owned locks, and waiting lock.
--   Summarize total, daemon, and non-daemon threads.
--   List blocked and waiting threads.
--   Detect deadlocks and identify threads involved in a detected cycle.
--   Save analysis summaries to PostgreSQL.
--   Retrieve saved analysis history through a REST API.
+- Parse thread dumps: thread name, ID, state, daemon status, priority,
+  stack trace, owned locks and waiting lock.
+- Summarize thread states and list blocked and waiting threads.
+- Detect deadlocks and report diagnostic findings, such as lock
+  contention, thread leaks and connection pool exhaustion.
+- Save analysis summaries to PostgreSQL and retrieve the history.
+- Show runtime metrics (Tomcat threads, JVM threads, CPU, database
+  connections).
+- Analyze a text memory summary.
+- Analyze `.hprof` heap dumps with Eclipse Memory Analyzer (MAT).
+- React dashboard with PDF export.
 
 ## Technology Stack
 
--   Java 21
--   Spring Boot
--   Spring Web / REST APIs
--   Spring Data JPA / Hibernate
--   PostgreSQL
--   Maven
--   JUnit tests
-
-The frontend is planned with React. Heap-dump and broader
-memory-analysis features are also planned.
+- Java 21, Spring Boot, Spring Data JPA, Maven, JUnit
+- PostgreSQL
+- React 19, Vite, jsPDF
+- Eclipse MAT 1.17.0 (heap analysis)
 
 ## Prerequisites
 
-Install the following before running the backend:
+- JDK 21
+- PostgreSQL
+- Node.js and npm (frontend)
+- Eclipse MAT (heap analysis only)
 
--   JDK 21
--   Maven (or use the Maven Wrapper if available)
--   PostgreSQL
--   An IDE such as IntelliJ IDEA, Eclipse, or Spring Tool Suite
+Maven is not required because the Maven Wrapper is included.
 
-## Database Setup
+## Backend Setup
 
-1.  Create a PostgreSQL database named `threadviewer_db`.
-2.  Open `src/main/resources/application.properties`.
-3.  Configure the datasource username and password for your local
-    PostgreSQL installation.
-
-Example configuration:
+1. Create a PostgreSQL database named `threadviewer_db`.
+2. Create `src/main/resources/application.properties`. The file is
+   ignored by Git, so a fresh clone does not contain it.
 
 ``` properties
 spring.application.name=threadviewer-backend
 spring.datasource.url=jdbc:postgresql://localhost:5432/threadviewer_db
 spring.datasource.username=postgres
 spring.datasource.password=YOUR_LOCAL_PASSWORD
-
 spring.jpa.hibernate.ddl-auto=update
-spring.jpa.show-sql=true
-spring.jpa.properties.hibernate.format_sql=true
-server.port=8081
+
+server.port=8181
+
+spring.servlet.multipart.max-file-size=500MB
+spring.servlet.multipart.max-request-size=500MB
+management.endpoints.web.exposure.include=health,info,metrics
+server.tomcat.mbeanregistry.enabled=true
+
+threadviewer.mat.executable=C:/path/to/mat/ParseHeapDump.bat
 ```
 
-Replace `YOUR_LOCAL_PASSWORD` with your own local password. Do not
-commit real passwords or other secrets to GitHub.
-
-## Run the Backend
-
-From the backend project directory, run:
+3. Start the backend:
 
 ``` bash
-mvn spring-boot:run
+./mvnw spring-boot:run
 ```
 
-The backend is configured to run on:
+On Windows PowerShell, use `.\mvnw.cmd spring-boot:run`. The backend
+listens on `http://localhost:8181`.
 
-``` text
-http://localhost:8081
-```
-
-To run tests:
+To run the tests:
 
 ``` bash
-mvn test
+./mvnw test
 ```
 
-The last reported test run had 19 tests with 0 failures and 0 errors.
+### Heap analysis settings
+
+| Property | Default |
+|---|---|
+| `threadviewer.mat.executable` | none (required for heap analysis) |
+| `threadviewer.mat.work-dir` | `./heap-analysis-work` |
+| `threadviewer.mat.jvm-options` | `-Xmx4g` |
+| `threadviewer.mat.max-upload-bytes` | `524288000` (500 MB) |
+
+## Frontend Setup
+
+``` bash
+cd threadviewer-frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:7500`. The backend URL is set by `API_BASE_URL` in
+`threadviewer-frontend/src/App.jsx` (default
+`http://localhost:8181/api/v1`). Allowed browser origins are listed in
+`CorsConfig.java`.
 
 ## API Endpoints
 
-### 1. Analyze a thread dump directly
+All paths start with `/api/v1`. File uploads use `multipart/form-data`
+with a field named `file`.
 
-``` http
-POST /api/v1/thread/analyze
-Content-Type: application/json
-```
+| Method | Path | Description |
+|---|---|---|
+| POST | `/thread/analyze` | Analyze a `ThreadDumpData` JSON body |
+| POST | `/thread/upload` | Analyze a thread dump file |
+| POST | `/thread/dashboard/upload` | Thread analysis plus runtime metrics |
+| GET | `/thread/history` | Saved analysis summaries |
+| GET | `/runtime/metrics` | Runtime metrics of the backend |
+| POST | `/memory/upload` | Analyze a text memory summary |
+| POST | `/heap/upload` | Start a heap analysis job |
+| GET | `/heap/jobs/{jobId}` | Job status |
+| GET | `/heap/jobs/{jobId}/reports/{report}` | MAT report |
 
-This endpoint accepts a `ThreadDumpData` JSON payload.
+### Upload limits
 
-### 2. Upload a thread dump file
+| Upload | File types | Maximum size |
+|---|---|---|
+| Thread dump | `.txt`, `.tdump`, `.log` | 10 MB |
+| Memory summary | `.txt`, `.log` | 10 MB |
+| Heap dump | `.hprof` | 500 MB |
 
-``` http
-POST /api/v1/thread/upload
-Content-Type: multipart/form-data
-```
-
-Use a form-data field named `file` with type `File`.
-
-Example local URL:
-
-``` text
-http://localhost:8081/api/v1/thread/upload
-```
-
-### 3. Get analysis history
-
-``` http
-GET /api/v1/thread/history
-```
-
-Example local URL:
+A memory summary must contain these three lines:
 
 ``` text
-http://localhost:8081/api/v1/thread/history
+Heap Used: 512 MB
+Heap Committed: 1024 MB
+Heap Max: 2048 MB
 ```
 
-This endpoint returns saved analysis summaries, including the record ID,
-creation time, thread counts, blocked/waiting counts, and deadlock
-status.
+Heap reports are `overview`, `suspects`, `components`, `histogram` and
+`dominator`. Heap jobs are held in memory, so a backend restart loses
+their status.
 
-## Testing with Postman
+Sample input files are in `sample-dumps/`.
 
-1.  Start the Spring Boot backend.
-2.  Create a `POST` request to
-    `http://localhost:8081/api/v1/thread/upload`.
-3.  Select **Body → form-data**.
-4.  Add a key named `file`, set its type to **File**, and select a
-    `.txt` thread dump.
-5.  Send the request and inspect the JSON response.
-6.  Send a `GET` request to
-    `http://localhost:8081/api/v1/thread/history` to view saved analysis
-    records.
+## Docker
 
-A valid test should include both: - A dump containing a deadlock, where
-`deadlockDetected` should be `true`. - A dump without a deadlock, where
-`deadlockDetected` should be `false`.
+The `Dockerfile` builds the backend only and installs Eclipse MAT. The
+container listens on port 8081, so supply the database settings at run
+time:
+
+``` bash
+docker build -t threadviewer-backend .
+docker run -p 8081:8081 \
+  -e SPRING_DATASOURCE_URL=jdbc:postgresql://host.docker.internal:5432/threadviewer_db \
+  -e SPRING_DATASOURCE_USERNAME=postgres \
+  -e SPRING_DATASOURCE_PASSWORD=YOUR_PASSWORD \
+  -e SPRING_JPA_HIBERNATE_DDL_AUTO=update \
+  -e SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE=500MB \
+  -e SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE=500MB \
+  threadviewer-backend
+```
 
 ## Project Structure
 
-The backend currently uses packages for responsibilities such as:
-
--   `controller` --- REST endpoints
--   `service` --- analysis and history logic
--   `parser` --- thread-dump parsing
--   `analysis` --- deadlock detection and analysis logic
--   `dto` --- request and response objects
--   `entity` --- JPA entities
--   `repository` --- database access
-
-Check the source tree for the exact current package and class names.
-
-## Roadmap
-
--   [x] Thread-dump upload and parsing
--   [x] Thread-state summaries
--   [x] Deadlock detection
--   [x] PostgreSQL persistence for analysis summaries
--   [x] Basic analysis history API
--   [ ] React dashboard
--   [ ] Frontend-to-backend integration
--   [ ] Heap-dump analysis
--   [ ] Additional memory-analysis features
--   [ ] Final integration tests and deployment documentation
+- `src/main/java/com/threadviewer/`
+  - `controller` - REST endpoints
+  - `service` - analysis, history, metrics and MAT execution
+  - `parser` - thread dump and memory summary parsing
+  - `analysis` - deadlock detection and diagnostics
+  - `config`, `exception` - CORS and error handling
+  - `dto`, `entity`, `repository` - data objects and database access
+- `threadviewer-frontend/` - React dashboard
 
 ## Security Notes
 
--   Keep local database credentials out of source control.
--   For production, use environment variables or a secrets manager.
--   Review file-size limits and input validation before exposing upload
-    endpoints publicly.
--   Configure CORS deliberately when the React frontend is connected.
+- Keep database credentials out of source control.
+- The API has no authentication. Add it before exposing the service
+  publicly.
 
 ## License
 
