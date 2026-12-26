@@ -2177,39 +2177,39 @@ const cpuSourceLocations = [
                           borderBottom: "1px solid rgba(255, 255, 255, 0.08)"
                         }}
                       >
-                        <strong style={{ fontSize: "1.15rem", color: "#f8fafc" }}>{finding.title}</strong>
+                        <strong style={{ fontSize: "1rem", color: "#f8fafc" }}>{finding.title}</strong>
                         <span className="developer-status" style={{ background: "rgba(239, 68, 68, 0.15)", color: "#f87171", borderColor: "rgba(239, 68, 68, 0.4)" }}>
                           {finding.severity}
                         </span>
                       </div>
 
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
-                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#f87171", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>1. WHAT HAPPENED</div>
-                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.rootCause}</div>
+                        <div style={{ minWidth: 0, overflowWrap: "anywhere", background: "rgba(30, 41, 59, 0.7)", padding: "0.85rem 1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "#f87171", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>1. WHAT HAPPENED</div>
+                          <div style={{ fontSize: "0.84rem", color: "#e2e8f0", lineHeight: 1.45 }}>{finding.rootCause}</div>
                         </div>
 
-                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#fbbf24", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>2. WHEN</div>
-                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.when}</div>
+                        <div style={{ minWidth: 0, overflowWrap: "anywhere", background: "rgba(30, 41, 59, 0.7)", padding: "0.85rem 1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "#fbbf24", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>2. WHEN</div>
+                          <div style={{ fontSize: "0.84rem", color: "#e2e8f0", lineHeight: 1.45 }}>{finding.when}</div>
                         </div>
 
-                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#38bdf8", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>3. IMPACT</div>
-                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.impact}</div>
+                        <div style={{ minWidth: 0, overflowWrap: "anywhere", background: "rgba(30, 41, 59, 0.7)", padding: "0.85rem 1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "#38bdf8", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>3. IMPACT</div>
+                          <div style={{ fontSize: "0.84rem", color: "#e2e8f0", lineHeight: 1.45 }}>{finding.impact}</div>
                         </div>
 
-                        <div style={{ background: "rgba(30, 41, 59, 0.7)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                          <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#4ade80", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>4. NEXT STEP</div>
-                          <div style={{ fontSize: "0.92rem", color: "#e2e8f0", lineHeight: 1.5 }}>{finding.recommendedFix}</div>
+                        <div style={{ minWidth: 0, overflowWrap: "anywhere", background: "rgba(30, 41, 59, 0.7)", padding: "0.85rem 1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                          <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "#4ade80", letterSpacing: "0.05em", marginBottom: "0.35rem" }}>4. NEXT STEP</div>
+                          <div style={{ fontSize: "0.84rem", color: "#e2e8f0", lineHeight: 1.45 }}>{finding.recommendedFix}</div>
                         </div>
                       </div>
 
-                      <div style={{ background: "rgba(2, 6, 23, 0.6)", padding: "1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
-                        <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.05em", marginBottom: "0.5rem" }}>
+                      <div style={{ minWidth: 0, background: "rgba(2, 6, 23, 0.6)", padding: "0.85rem 1rem", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                        <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "#94a3b8", letterSpacing: "0.05em", marginBottom: "0.5rem", overflowWrap: "anywhere" }}>
                           5. PROOF · LOCATION: <code style={{ color: "#38bdf8" }}>{finding.sourceLocation}</code>
                         </div>
-                        <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: "0.84rem", color: "#cbd5e1", lineHeight: 1.55, textAlign: "left" }}>
+                        <pre style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word", fontSize: "0.78rem", color: "#cbd5e1", lineHeight: 1.45, textAlign: "left" }}>
                           {finding.evidence}
                         </pre>
                       </div>
@@ -3625,4 +3625,4 @@ const cpuSourceLocations = [
   );
 }
 
-export default Apgh auth statusp;
+export default App;
