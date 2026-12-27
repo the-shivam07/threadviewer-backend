@@ -31,19 +31,20 @@ public class DiagnosticEngine {
             return findings;
         }
 
-        // 1. Deadlocks + Cascading Blocked Threads (File 1 -> 13 threads)
-        Set<String> deadlockedLockIds = detectDeadlocksWithCascadingImpact(result, findings);
+        // 1. Detect Java-level deadlocks and identify cascading blocked threads.
+        Set<String> deadlockedLockIds =
+                detectDeadlocksWithCascadingImpact(result, findings);
 
-        // 2. Lock Ownership & Contention (File 2 -> 28 threads blocked on PriceCache held by exec-7)
+// 2. Detect grouped lock contention and identify lock ownership.
         detectGroupedLockContention(result, deadlockedLockIds, findings);
 
-        // 3. Thread Leak Detection (File 3 -> 273 pool-*-thread-1 + 42 Timer-* threads)
+// 3. Detect potential thread leaks based on thread names and states.
         detectThreadLeaks(result, findings);
 
-        // 4. External HTTP Connection Pool Exhaustion (File 4 -> 44 threads on FraudScoreClient)
+// 4. Detect external HTTP connection pool exhaustion using stack-trace patterns.
         detectExternalHttpPoolExhaustion(result, findings);
 
-        // 5. Database Connection Pool Waiting (Only if Hikari/JDBC pool wait exists)
+// 5. Detect threads waiting for database connections from HikariCP/JDBC.
         detectDatabaseConnectionWaiting(result, findings);
 
         return findings;
